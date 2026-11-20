@@ -1,0 +1,17 @@
+[
+  {
+    "id": "acc_example_01",
+    "uid": "100000000000000",
+    "name": "Tài khoản mẫu",
+    "password": "",
+    "twoFa": "",
+    "cookie": "c_user=100000000000000; xs=...",
+    "token": "",
+    "email": "",
+    "emailPassword": "",
+    "proxy": "",
+    "status": "Live",
+    "is_active": true,
+    "created_at": 1700000000
+  }
+]

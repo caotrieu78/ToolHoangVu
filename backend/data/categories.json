@@ -1,0 +1,16 @@
+[
+  {
+    "id": "cat_default",
+    "name": "Đảo Chó",
+    "description": "",
+    "color": "#6366f1",
+    "created_at": 1795056473
+  },
+  {
+    "id": "cat_post_photos",
+    "name": "Xế  Văn Minh",
+    "description": "",
+    "color": "#10b981",
+    "created_at": 1795056473
+  }
+]

@@ -1,0 +1,88 @@
+# ==========================================
+# ToolHoangVu - Git Ignore Configuration
+# ==========================================
+
+# Python Virtual Environments (directories and symlinks)
+.venv
+.venv/
+backend/.venv
+backend/.venv/
+venv
+venv/
+env
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Python Bytecode & Cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Operating System Files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# Logs & Temporary Files
+*.log
+*.tmp
+*.temp
+backend/*.tmp
+
+# User & Session Sensitive Data (DO NOT COMMIT COOKIES / SESSIONS / DEBUG)
+backend/data/accounts.json
+backend/data/debug_screenshots/
+backend/data/profiles/
+backend/data/batch_jobs.json
+backend/data/schedules.json
+backend/data/vault.json
+
+# Scratch Test Scripts
+backend/test_*.py
+
+# Storage - Ignore downloaded media but keep directory placeholders
+backend/storage/videos/*
+backend/storage/images/*
+!backend/storage/videos/.gitkeep
+!backend/storage/images/.gitkeep
+storage/videos/*
+storage/images/*
+
+# Frontend Node Dependencies (keep dist committed so tool runs without Node.js)
+frontend/node_modules/
+.npm
+.yarn/
+.pnp
+.pnp.js
+
+# IDE & Editor Settings
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
