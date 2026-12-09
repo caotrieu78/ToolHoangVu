@@ -55,7 +55,48 @@ class AccountService:
 
     def get(self, acc_id: str) -> Optional[Dict[str, Any]]:
         accounts = self._load_json()
-        return next((a for a in accounts if a.get("id") == acc_id or str(a.get("uid")) == str(acc_id)), None)
+        by_id = next((a for a in accounts if a.get("id") == acc_id), None)
+        if by_id:
+            return by_id
+        return next((a for a in accounts if str(a.get("uid")) == str(acc_id)), None)
+
+    def duplicate_account(self, acc_id: str) -> Optional[Dict[str, Any]]:
+        accounts = self._load_json()
+        source = next((a for a in accounts if a.get("id") == acc_id), None)
+        if not source:
+            return None
+
+        raw_name = (source.get("name") or f"FB {source.get('uid', '')}").strip()
+        base_name = re.sub(r"\s*\(Luồng\s+\d+\)\s*$", "", raw_name).strip() or raw_name
+        existing_names = {a.get("name", "").strip() for a in accounts}
+
+        stream_num = 2
+        while f"{base_name} (Luồng {stream_num})" in existing_names:
+            stream_num += 1
+        new_name = f"{base_name} (Luồng {stream_num})"
+
+        new_id = f"acc_{uuid.uuid4().hex[:8]}"
+        new_acc = {
+            "id": new_id,
+            "uid": source.get("uid", ""),
+            "name": new_name,
+            "password": source.get("password", ""),
+            "twoFa": source.get("twoFa", ""),
+            "cookie": source.get("cookie", ""),
+            "token": source.get("token", ""),
+            "email": source.get("email", ""),
+            "emailPassword": source.get("emailPassword", ""),
+            "proxy": source.get("proxy", ""),
+            "status": source.get("status", "Chưa kiểm tra"),
+            "is_active": False,
+            "is_duplicate": True,
+            "cloned_from": source.get("id"),
+            "profile_dir": new_id,
+            "created_at": int(time.time()),
+        }
+        accounts.append(new_acc)
+        self._save_json(accounts)
+        return new_acc
 
     def create_account(
         self, 

@@ -49,6 +49,17 @@ def check_live_account(acc_id: str):
     res = account_service.check_live(acc_id)
     return res
 
+@router.post("/{acc_id}/duplicate")
+def duplicate_account(acc_id: str):
+    acc = account_service.duplicate_account(acc_id)
+    if not acc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản để nhân bản")
+    return {
+        "status": "success",
+        "data": acc,
+        "message": f"Đã nhân bản luồng đăng '{acc['name']}'!",
+    }
+
 @router.post("/{acc_id}/set-active")
 def set_active_scraper_account(acc_id: str):
     success = account_service.set_active_account(acc_id)

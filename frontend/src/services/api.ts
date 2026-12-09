@@ -82,6 +82,7 @@ export const api = {
       body: JSON.stringify(data),
     }),
   deleteAccount: (id: string) => req<{ success: boolean }>(`/api/accounts/${id}`, { method: 'DELETE' }),
+  duplicateAccount: (id: string) => req<Account>(`/api/accounts/${id}/duplicate`, { method: 'POST' }),
   checkLiveAccount: (id: string) =>
     req<{ status: string; is_live: boolean; account_status: string }>(`/api/accounts/${id}/check-live`, { method: 'POST' }),
   importAccounts: (raw_data: string, proxy?: string) =>

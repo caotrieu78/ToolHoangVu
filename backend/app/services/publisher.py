@@ -7,7 +7,7 @@ import hashlib
 import struct
 import base64
 import threading
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Set
 
 from playwright.sync_api import sync_playwright
 
@@ -54,7 +54,7 @@ def parse_cookies_str(raw: str) -> List[Dict[str, str]]:
         return out
     for part in raw.split(";"):
         if "=" in part:
-            k, v = part.strip().split("=", 2)
+            k, v = part.strip().split("=", 1)
             if k and v:
                 out.append({
                     "name": k.strip(),
@@ -79,14 +79,22 @@ def clean_singleton_files(user_data_dir: str):
 class PublisherService:
     def __init__(self):
         self._lock = threading.Lock()
-        self._is_publishing = False
-        self._current_sch_id: Optional[str] = None
+        self._active_schedules: Set[str] = set()
+        self._active_accounts: Set[str] = set()
+        self._profile_locks: Dict[str, threading.Lock] = {}
+        self._max_concurrent_streams = 4
         self._recent_logs: List[Dict[str, Any]] = []
 
         # Auto-scheduler thread
         self._scheduler_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._start_scheduler_if_enabled()
+
+    def _get_profile_lock(self, profile_key: str) -> threading.Lock:
+        with self._lock:
+            if profile_key not in self._profile_locks:
+                self._profile_locks[profile_key] = threading.Lock()
+            return self._profile_locks[profile_key]
 
     def _get_setting(self, key: str, default: Any = None) -> Any:
         try:
@@ -158,39 +166,48 @@ class PublisherService:
         return out
 
     def get_status(self) -> Dict[str, Any]:
+        with self._lock:
+            active_list = list(self._active_schedules)
         return {
             "auto_publish_enabled": self.is_auto_publish_enabled(),
-            "is_publishing": self._is_publishing,
-            "current_sch_id": self._current_sch_id,
+            "is_publishing": len(active_list) > 0,
+            "current_sch_id": active_list[0] if active_list else None,
+            "active_sch_ids": active_list,
+            "active_count": len(active_list),
         }
 
     # ════════════════════════════════════════════════════════════════════
-    # CƠ CHẾ ĐĂNG BÀI CHUẨN BEANTOOL QUA PLAYWRIGHT
+    # CƠ CHẾ ĐĂNG BÀI CHUẨN BEANTOOL QUA PLAYWRIGHT (HỖ TRỢ ĐA LUỒNG)
     # ════════════════════════════════════════════════════════════════════
 
     def publish_schedule(self, sch_id: str, headless: bool = True) -> Dict[str, Any]:
         """
-        Đăng bài thật lên Facebook theo đúng cơ chế BeanTool Playwright:
-        1. Bơm cookie & mở profile Chromium
+        Đăng bài thật lên Facebook theo đúng cơ chế BeanTool Playwright (hỗ trợ chạy song song đa luồng theo từng nick/luồng):
+        1. Bơm cookie & mở profile Chromium tách biệt theo từng luồng
         2. Kiểm tra trạng thái đăng nhập (tự động login/2FA nếu cần)
         3. Truy cập Nhóm hoặc Trang cá nhân đích
         4. Mở composer, điền caption, tải lên toàn bộ ảnh/video
         5. Lắng nghe GraphQL response để trích xuất link permalink bài viết chính xác
         6. Nhấn Đăng, chờ xử lý upload hoàn tất và cập nhật trạng thái schedule
         """
+        all_schedules = schedule_service.list()
+        sch = next((s for s in all_schedules if s["id"] == sch_id), None)
+        if not sch:
+            raise ValueError(f"Không tìm thấy lịch đăng: {sch_id}")
+
+        acc_key = str(sch.get("account_id") or "")
         with self._lock:
-            if self._is_publishing and self._current_sch_id == sch_id:
+            if sch_id in self._active_schedules:
                 raise RuntimeError("Lịch đăng này đang được xử lý.")
-            self._is_publishing = True
-            self._current_sch_id = sch_id
+            if acc_key and acc_key in self._active_accounts:
+                raise RuntimeError("Luồng nick này đang đăng một bài khác, vui lòng đợi xong.")
+            self._active_schedules.add(sch_id)
+            if acc_key:
+                self._active_accounts.add(acc_key)
 
+        profile_lock: Optional[threading.Lock] = None
+        profile_lock_acquired = False
         try:
-            # 1. Tìm thông tin schedule
-            all_schedules = schedule_service.list()
-            sch = next((s for s in all_schedules if s["id"] == sch_id), None)
-            if not sch:
-                raise ValueError(f"Không tìm thấy lịch đăng: {sch_id}")
-
             account = account_service.get(sch["account_id"])
             if not account:
                 raise ValueError(f"Không tìm thấy tài khoản Facebook: {sch['account_id']}")
@@ -226,16 +243,20 @@ class PublisherService:
 
             self.log(sch_id, f"Nội dung: {len(content)} ký tự, Đính kèm: {len(local_media_paths)} files media")
 
-            # 3. Chuẩn bị profile và Playwright options (chuẩn BeanTool)
+            # 3. Chuẩn bị profile tách biệt cho từng luồng (tránh xung đột SingletonLock khi chạy 2+ luồng cùng UID)
             uid = str(account.get("uid") or account.get("id"))
-            user_data_dir = os.path.join(PROFILES_DIR, uid)
+            profile_key = str(account.get("profile_dir") or uid)
+            user_data_dir = os.path.join(PROFILES_DIR, profile_key)
             os.makedirs(user_data_dir, exist_ok=True)
-            clean_singleton_files(user_data_dir)
+            profile_lock = self._get_profile_lock(profile_key)
 
             target_type = sch.get("target_type") or "group"
             target_group_id = sch.get("target_group_id") or ""
 
-            # Launch Playwright
+            # Launch Playwright (khóa theo profile_key để 2 luồng khác profile chạy song song hoàn toàn)
+            profile_lock.acquire()
+            profile_lock_acquired = True
+            clean_singleton_files(user_data_dir)
             with sync_playwright() as p:
                 launch_args = [
                     "--disable-blink-features=AutomationControlled",
@@ -512,12 +533,18 @@ class PublisherService:
             raise RuntimeError(err_msg)
 
         finally:
+            if profile_lock_acquired and profile_lock is not None:
+                try:
+                    profile_lock.release()
+                except Exception:
+                    pass
             with self._lock:
-                self._is_publishing = False
-                self._current_sch_id = None
+                self._active_schedules.discard(sch_id)
+                if acc_key:
+                    self._active_accounts.discard(acc_key)
 
     # ════════════════════════════════════════════════════════════════════
-    # BACKGROUND SCHEDULER THREAD (Tự động đăng khi đến giờ)
+    # BACKGROUND SCHEDULER THREAD (Tự động đăng đa luồng song song khi đến giờ)
     # ════════════════════════════════════════════════════════════════════
 
     def _start_scheduler_if_enabled(self):
@@ -526,42 +553,94 @@ class PublisherService:
         self._stop_event.clear()
         self._scheduler_thread = threading.Thread(target=self._scheduler_loop, daemon=True, name="AutoPublisherThread")
         self._scheduler_thread.start()
-        logger.info("[Publisher] Đã khởi động luồng kiểm tra lịch tự động đăng bài.")
+        logger.info("[Publisher] Đã khởi động luồng kiểm tra lịch tự động đăng bài (hỗ trợ đa luồng).")
 
     def _scheduler_loop(self):
         while not self._stop_event.is_set():
             try:
-                if self.is_auto_publish_enabled() and not self._is_publishing:
+                if self.is_auto_publish_enabled():
                     self._check_and_publish_due_schedules()
             except Exception as e:
                 logger.error(f"[Publisher] Lỗi vòng lặp scheduler: {e}")
             time.sleep(30)  # Kiểm tra mỗi 30 giây
 
+    def _run_scheduled_worker(self, sch_id: str):
+        try:
+            self.publish_schedule(sch_id, headless=True)
+        except Exception as e:
+            logger.error(f"[Publisher] Lỗi tự động đăng bài {sch_id}: {e}")
+
     def _check_and_publish_due_schedules(self):
-        """Kiểm tra xem có bài nào ở trạng thái pending mà đã đến hoặc qua giờ hẹn chưa."""
+        """Kiểm tra và chạy song song mỗi luồng nick tối đa 1 bài vừa đến giờ hẹn (tránh đăng dồn bài cũ quá hạn)."""
         all_schedules = schedule_service.list()
-        now_lt = time.localtime(time.time())
-        current_date = f"{now_lt.tm_year:04d}-{now_lt.tm_mon:02d}-{now_lt.tm_mday:02d}"
-        current_time = f"{now_lt.tm_hour:02d}:{now_lt.tm_min:02d}"
+        now_ts = time.time()
+        # Chỉ tự động đăng các bài đến giờ trong khung dung sai tối đa 15 phút (900s).
+        # Các bài quá hạn lâu hơn (do tắt máy/tắt tool nhiều giờ/ngày) sẽ KHÔNG tự đăng dồn để tránh spam Facebook.
+        MAX_OVERDUE_SECONDS = 15 * 60
+        # Giãn cách an toàn tối thiểu giữa 2 lần tự đăng liên tiếp trên cùng 1 luồng nick (5 phút).
+        MIN_ACCOUNT_COOLDOWN_SECONDS = 5 * 60
 
-        # Tìm các bài pending đến giờ
-        due_items = []
+        # Tính mốc đăng thành công gần nhất theo từng luồng tài khoản (account_id)
+        last_posted_by_acc: Dict[str, float] = {}
         for s in all_schedules:
-            if s.get("status") == "pending":
-                sch_date = s.get("date", "")
-                sch_time = s.get("time", "08:00")
-                if sch_date < current_date or (sch_date == current_date and sch_time <= current_time):
-                    due_items.append(s)
+            if s.get("status") == "posted" and s.get("posted_at"):
+                acc_id = s.get("account_id", "")
+                ts_val = float(s.get("posted_at") or 0)
+                if ts_val > last_posted_by_acc.get(acc_id, 0):
+                    last_posted_by_acc[acc_id] = ts_val
 
-        if due_items:
-            # Sắp xếp bài đến trước đăng trước
-            due_items.sort(key=lambda s: (s.get("date", ""), s.get("time", "")))
-            next_due = due_items[0]
-            logger.info(f"[Publisher] Phát hiện bài đến giờ đăng tự động: {next_due['id']} ({next_due['date']} {next_due['time']})")
+        with self._lock:
+            active_accs = set(self._active_accounts)
+            active_count = len(self._active_schedules)
+
+        available_slots = max(0, self._max_concurrent_streams - active_count)
+        if available_slots <= 0:
+            return
+
+        # Gom bài đến giờ theo từng luồng tài khoản (account_id) đang rảnh
+        earliest_by_acc: Dict[str, Any] = {}
+        for s in all_schedules:
+            if s.get("status") != "pending":
+                continue
+            acc_id = str(s.get("account_id") or "")
+            if not acc_id or acc_id in active_accs:
+                continue
+
+            sch_date = s.get("date", "")
+            sch_time = s.get("time", "08:00")
             try:
-                self.publish_schedule(next_due["id"], headless=True)
-            except Exception as e:
-                logger.error(f"[Publisher] Lỗi tự động đăng bài {next_due['id']}: {e}")
+                sch_struct = time.strptime(f"{sch_date} {sch_time}", "%Y-%m-%d %H:%M")
+                sch_ts = time.mktime(sch_struct)
+            except Exception:
+                continue
+
+            diff_sec = now_ts - sch_ts
+            if diff_sec < 0:
+                continue  # Chưa tới giờ
+            if diff_sec > MAX_OVERDUE_SECONDS:
+                continue  # Đã quá hạn > 15 phút -> bỏ qua để tránh đăng dồn hàng loạt
+
+            last_ts = last_posted_by_acc.get(acc_id, 0)
+            if last_ts and (now_ts - last_ts) < MIN_ACCOUNT_COOLDOWN_SECONDS:
+                continue  # Luồng nick vừa đăng chưa đủ 5 phút -> chờ
+
+            if acc_id not in earliest_by_acc or sch_ts < earliest_by_acc[acc_id][0]:
+                earliest_by_acc[acc_id] = (sch_ts, s)
+
+        if not earliest_by_acc:
+            return
+
+        # Khởi chạy song song mỗi luồng nick 1 worker thread (hỗ trợ 2+ luồng chạy cùng lúc)
+        ready_list = sorted(earliest_by_acc.values(), key=lambda pair: pair[0])[:available_slots]
+        for _, next_due in ready_list:
+            logger.info(f"[Publisher] Phát hiện bài đến giờ đăng tự động (luồng {next_due.get('account_id')}): {next_due['id']} ({next_due['date']} {next_due['time']})")
+            worker = threading.Thread(
+                target=self._run_scheduled_worker,
+                args=(next_due["id"],),
+                daemon=True,
+                name=f"PublishWorker-{next_due['id']}",
+            )
+            worker.start()
 
 
 publisher_service = PublisherService()

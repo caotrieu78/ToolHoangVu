@@ -24,6 +24,8 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   LayoutGrid,
   Maximize2,
 } from 'lucide-react';
@@ -46,6 +48,11 @@ export const VaultTab: React.FC<VaultTabProps> = ({
 }) => {
   const [items, setItems] = useState<VaultItem[]>([]);
   const [total, setTotal] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(100);
+  const [jumpPageInput, setJumpPageInput] = useState('');
+  const [isLoadingItems, setIsLoadingItems] = useState(false);
+  const latestLoadReqRef = React.useRef(0);
   const [allCategoryCount, setAllCategoryCount] = useState(0);
   const [selectedDate, setSelectedDate] = useState('all');
   const [selectedCategory, setSelectedCategory] = useState('all');
@@ -74,11 +81,23 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   const [trashConfirmOpen, setTrashConfirmOpen] = useState(false);
   const [pendingTrashIds, setPendingTrashIds] = useState<string[]>([]);
 
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const startItemIndex = total === 0 ? 0 : (currentPage - 1) * pageSize + 1;
+  const endItemIndex = total === 0 ? 0 : Math.min(currentPage * pageSize, total);
+
+  useEffect(() => {
+    setCurrentPage(1);
+    setSelectedIds(new Set());
+  }, [selectedDate, selectedCategory, searchQuery, pageSize]);
+
   useEffect(() => {
     loadDates();
-    loadItems();
     onRefreshCategories();
   }, [selectedDate, selectedCategory, searchQuery]);
+
+  useEffect(() => {
+    loadItems(currentPage, pageSize);
+  }, [selectedDate, selectedCategory, searchQuery, currentPage, pageSize]);
 
   const loadDates = async () => {
     try {
@@ -87,23 +106,66 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     } catch (e) {}
   };
 
-  const loadItems = async () => {
+  const loadItems = async (page: number = currentPage, limit: number = pageSize) => {
+    const reqId = ++latestLoadReqRef.current;
+    setIsLoadingItems(true);
     try {
       const res = await api.getVaultItems({
         category_id: selectedCategory,
         date: selectedDate,
         media_type: 'all',
         search: searchQuery,
-        limit: 100,
+        page,
+        limit,
       });
+      if (reqId !== latestLoadReqRef.current) return;
+      const maxPage = Math.max(1, Math.ceil(res.total / limit));
+      if (page > maxPage) {
+        setCurrentPage(maxPage);
+        return;
+      }
       setItems(res.items);
       setTotal(res.total);
       if (selectedCategory === 'all') {
         setAllCategoryCount(res.total);
       }
     } catch (e: any) {
-      showToast(e.message, 'error');
+      if (reqId === latestLoadReqRef.current) {
+        showToast(e.message, 'error');
+      }
+    } finally {
+      if (reqId === latestLoadReqRef.current) {
+        setIsLoadingItems(false);
+      }
     }
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    const clamped = Math.min(Math.max(1, nextPage), totalPages);
+    if (clamped === currentPage) return;
+    setCurrentPage(clamped);
+    setSelectedIds(new Set());
+    const gridEl = document.getElementById('vault-items-grid');
+    if (gridEl) {
+      gridEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else {
+      const mainEl = document.getElementById('main-content');
+      if (mainEl) mainEl.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const getVisiblePageNumbers = (): (number | 'ellipsis-left' | 'ellipsis-right')[] => {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
+    }
+    const pages: (number | 'ellipsis-left' | 'ellipsis-right')[] = [1];
+    const left = Math.max(2, currentPage - 1);
+    const right = Math.min(totalPages - 1, currentPage + 1);
+    if (left > 2) pages.push('ellipsis-left');
+    for (let i = left; i <= right; i++) pages.push(i);
+    if (right < totalPages - 1) pages.push('ellipsis-right');
+    pages.push(totalPages);
+    return pages;
   };
 
   // Tổng số lượng bài viết của mốc thời gian đang chọn (tất cả các nhóm)
@@ -790,16 +852,51 @@ export const VaultTab: React.FC<VaultTabProps> = ({
           </div>
         </div>
 
-        {/* Search Input */}
-        <div className="relative">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Tìm kiếm caption, tác giả..."
-            className="w-full sm:w-64 bg-slate-950/80 border border-slate-700/80 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-200 focus:ring-1 focus:ring-indigo-500 focus:outline-none"
-          />
+        {/* Right Side: Compact Pagination Info + Search Input */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {total > 0 && (
+            <div className="flex items-center gap-2 bg-slate-900/90 border border-slate-700/80 rounded-xl px-2.5 py-1.5 text-xs text-slate-300">
+              <span className="font-mono text-[11px] text-slate-400">
+                <strong className="text-white">{startItemIndex}–{endItemIndex}</strong> / {total}
+              </span>
+              {totalPages > 1 && (
+                <div className="flex items-center gap-1 pl-2 border-l border-slate-700/80">
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1 || isLoadingItems}
+                    onClick={() => handlePageChange(currentPage - 1)}
+                    className="p-1 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+                    title="Trang trước"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono text-[11px] font-bold text-indigo-300 px-1">
+                    {currentPage}/{totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={currentPage >= totalPages || isLoadingItems}
+                    onClick={() => handlePageChange(currentPage + 1)}
+                    className="p-1 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+                    title="Trang tiếp theo"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm kiếm caption, tác giả..."
+              className="w-full sm:w-64 bg-slate-950/80 border border-slate-700/80 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-200 focus:ring-1 focus:ring-indigo-500 focus:outline-none"
+            />
+          </div>
         </div>
       </div>
 
@@ -956,6 +1053,141 @@ export const VaultTab: React.FC<VaultTabProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Pagination Bar */}
+      {total > 0 && (
+        <div className="glass-panel rounded-2xl px-4 py-3.5 border border-slate-800 flex flex-col lg:flex-row items-center justify-between gap-3 shadow-lg">
+          {/* Summary */}
+          <div className="text-xs text-slate-400 flex items-center gap-2">
+            <span>
+              Hiển thị{' '}
+              <strong className="text-white font-mono">
+                {startItemIndex}–{endItemIndex}
+              </strong>{' '}
+              trong tổng số <strong className="text-indigo-300 font-mono">{total}</strong> bài viết
+            </span>
+            <span className="text-slate-600">•</span>
+            <span className="font-mono text-slate-300">
+              Trang {currentPage}/{totalPages}
+            </span>
+          </div>
+
+          {/* Page Navigation Buttons */}
+          {totalPages > 1 && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              <button
+                type="button"
+                disabled={currentPage <= 1 || isLoadingItems}
+                onClick={() => handlePageChange(1)}
+                className="p-2 rounded-xl bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+                title="Trang đầu"
+              >
+                <ChevronsLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={currentPage <= 1 || isLoadingItems}
+                onClick={() => handlePageChange(currentPage - 1)}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400 disabled:opacity-35 disabled:cursor-not-allowed transition flex items-center gap-1 text-xs font-semibold cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Trước</span>
+              </button>
+
+              {getVisiblePageNumbers().map((p) => {
+                if (typeof p !== 'number') {
+                  return (
+                    <span key={p} className="px-1.5 text-xs text-slate-500 select-none">
+                      ...
+                    </span>
+                  );
+                }
+                const isActive = p === currentPage;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    disabled={isLoadingItems}
+                    onClick={() => handlePageChange(p)}
+                    className={`min-w-[34px] h-[34px] px-2.5 rounded-xl text-xs font-mono font-bold transition border cursor-pointer ${
+                      isActive
+                        ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-indigo-400/80 shadow-md shadow-indigo-600/30'
+                        : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                disabled={currentPage >= totalPages || isLoadingItems}
+                onClick={() => handlePageChange(currentPage + 1)}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400 disabled:opacity-35 disabled:cursor-not-allowed transition flex items-center gap-1 text-xs font-semibold cursor-pointer"
+              >
+                <span className="hidden sm:inline">Sau</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages || isLoadingItems}
+                onClick={() => handlePageChange(totalPages)}
+                className="p-2 rounded-xl bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+                title="Trang cuối"
+              >
+                <ChevronsRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Page Size Selector & Quick Jump */}
+          <div className="flex items-center gap-2">
+            <label className="text-xs text-slate-400 whitespace-nowrap">Hiển thị:</label>
+            <select
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value))}
+              className="bg-slate-900 border border-slate-700/80 text-slate-200 text-xs font-semibold rounded-xl px-2.5 py-1.5 focus:ring-1 focus:ring-indigo-500 focus:outline-none cursor-pointer"
+            >
+              {[30, 60, 100, 200].map((sz) => (
+                <option key={sz} value={sz}>
+                  {sz} / trang
+                </option>
+              ))}
+            </select>
+
+            {totalPages > 1 && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const num = parseInt(jumpPageInput, 10);
+                  if (!isNaN(num)) {
+                    handlePageChange(num);
+                    setJumpPageInput('');
+                  }
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  type="number"
+                  min={1}
+                  max={totalPages}
+                  value={jumpPageInput}
+                  onChange={(e) => setJumpPageInput(e.target.value)}
+                  placeholder="Trang..."
+                  className="w-16 bg-slate-950/80 border border-slate-700/80 rounded-xl px-2 py-1.5 text-xs text-slate-200 font-mono focus:ring-1 focus:ring-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white text-xs font-semibold border border-slate-700 hover:border-indigo-500 transition cursor-pointer"
+                >
+                  Đi
+                </button>
+              </form>
+            )}
+          </div>
         </div>
       )}
 

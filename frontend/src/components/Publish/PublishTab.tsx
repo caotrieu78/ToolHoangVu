@@ -1,8 +1,10 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Clock,
   Plus,
   Trash2,
@@ -27,6 +29,7 @@ import {
   User,
   Share2,
   Clipboard,
+  Copy,
   Play,
   ExternalLink,
   AlertTriangle,
@@ -51,6 +54,7 @@ export const PublishTab: React.FC<PublishTabProps> = ({
 }) => {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedAccId, setSelectedAccId] = useState<string | null>(null);
+  const [duplicatingAccId, setDuplicatingAccId] = useState<string | null>(null);
   const [scheduleCounts, setScheduleCounts] = useState<Record<string, number>>({});
 
   const now = new Date();
@@ -93,6 +97,13 @@ export const PublishTab: React.FC<PublishTabProps> = ({
   const [activeDayIso, setActiveDayIso] = useState<string | null>(null);
   const [daySchedules, setDaySchedules] = useState<ScheduleItem[]>([]);
   const [vaultItems, setVaultItems] = useState<VaultItem[]>([]);
+  const [pickerTotal, setPickerTotal] = useState<number>(0);
+  const [pickerPage, setPickerPage] = useState<number>(1);
+  const [pickerPageSize, setPickerPageSize] = useState<number>(36);
+  const [pickerJumpInput, setPickerJumpInput] = useState<string>('');
+  const [pickerLoading, setPickerLoading] = useState<boolean>(false);
+  const pickerGridScrollRef = useRef<HTMLDivElement | null>(null);
+  const pickerReqIdRef = useRef<number>(0);
   const [selectedVaultIds, setSelectedVaultIds] = useState<string[]>([]);
   const [intervalMinutes, setIntervalMinutes] = useState<number>(30);
   const [pickerSearch, setPickerSearch] = useState('');
@@ -172,6 +183,44 @@ export const PublishTab: React.FC<PublishTabProps> = ({
     }
   };
 
+  const handleDuplicateAccount = async (accId: string) => {
+    if (!accId || duplicatingAccId) return;
+    setDuplicatingAccId(accId);
+    try {
+      const newAcc = await api.duplicateAccount(accId);
+      const [accs, counts] = await Promise.all([api.getAccounts(), api.getScheduleCounts()]);
+      accs.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
+      setAccounts(accs);
+      setScheduleCounts(counts);
+      setSelectedAccId(newAcc.id);
+      showToast(
+        `Đã nhân bản "${newAcc.name}" (profile Chromium tách biệt) — bạn có thể lên lịch đăng song song 2 luồng ngay!`,
+        'success'
+      );
+    } catch (e: any) {
+      showToast(e.message || 'Không thể nhân bản nick', 'error');
+    } finally {
+      setDuplicatingAccId(null);
+    }
+  };
+
+  const handleDeleteDuplicateAccount = async (acc: Account) => {
+    if (!confirm(`Xóa luồng nhân bản "${acc.name}"? (Nick gốc vẫn được giữ nguyên)`)) return;
+    try {
+      await api.deleteAccount(acc.id);
+      showToast(`Đã xóa luồng "${acc.name}"`, 'success');
+      const [accs, counts] = await Promise.all([api.getAccounts(), api.getScheduleCounts()]);
+      accs.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
+      setAccounts(accs);
+      setScheduleCounts(counts);
+      if (selectedAccId === acc.id) {
+        setSelectedAccId(accs[0]?.id || null);
+      }
+    } catch (e: any) {
+      showToast(e.message || 'Lỗi khi xóa luồng nhân bản', 'error');
+    }
+  };
+
   const loadSchedules = async () => {
     if (!selectedAccId) return;
     const monthStr = `${year}-${String(month + 1).padStart(2, '0')}`;
@@ -226,6 +275,44 @@ export const PublishTab: React.FC<PublishTabProps> = ({
     }
     return vaultItems;
   }, [vaultItems, pickerStatus, scheduledIdSet]);
+
+  const pickerEffectiveTotal = pickerStatus === 'all' ? pickerTotal : filteredItems.length;
+  const pickerTotalPages = Math.max(1, Math.ceil(pickerEffectiveTotal / pickerPageSize));
+  const safePickerPage = Math.min(pickerPage, pickerTotalPages);
+
+  const displayedPickerItems = useMemo(() => {
+    if (pickerStatus === 'all') {
+      return filteredItems;
+    }
+    const start = (safePickerPage - 1) * pickerPageSize;
+    return filteredItems.slice(start, start + pickerPageSize);
+  }, [filteredItems, pickerStatus, safePickerPage, pickerPageSize]);
+
+  const pickerStartIdx = pickerEffectiveTotal === 0 ? 0 : (safePickerPage - 1) * pickerPageSize + 1;
+  const pickerEndIdx = pickerEffectiveTotal === 0 ? 0 : Math.min(safePickerPage * pickerPageSize, pickerEffectiveTotal);
+
+  const handlePickerPageChange = (nextPage: number) => {
+    const clamped = Math.min(Math.max(1, nextPage), pickerTotalPages);
+    if (clamped === pickerPage) return;
+    setPickerPage(clamped);
+    if (pickerGridScrollRef.current) {
+      pickerGridScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const getPickerVisiblePages = (): (number | 'ellipsis-left' | 'ellipsis-right')[] => {
+    if (pickerTotalPages <= 7) {
+      return Array.from({ length: pickerTotalPages }, (_, i) => i + 1);
+    }
+    const pages: (number | 'ellipsis-left' | 'ellipsis-right')[] = [1];
+    const left = Math.max(2, safePickerPage - 1);
+    const right = Math.min(pickerTotalPages - 1, safePickerPage + 1);
+    if (left > 2) pages.push('ellipsis-left');
+    for (let i = left; i <= right; i++) pages.push(i);
+    if (right < pickerTotalPages - 1) pages.push('ellipsis-right');
+    pages.push(pickerTotalPages);
+    return pages;
+  };
 
   const isAnyFilterActive = useMemo(() => {
     return (
@@ -321,18 +408,73 @@ export const PublishTab: React.FC<PublishTabProps> = ({
     }
   };
 
-  const loadPickerVaultItems = async (cat: string, dt: string, med: string, q: string) => {
+  const loadPickerVaultItems = async (
+    cat: string,
+    dt: string,
+    med: string,
+    q: string,
+    page: number,
+    limit: number,
+    statusFilter: 'all' | 'unscheduled' | 'scheduled'
+  ) => {
+    const reqId = ++pickerReqIdRef.current;
+    setPickerLoading(true);
     try {
-      const res = await api.getVaultItems({
-        category_id: cat,
-        date: dt,
-        media_type: med,
-        search: q,
-        limit: 300,
-      });
-      setVaultItems(res.items);
+      if (statusFilter === 'all') {
+        const res = await api.getVaultItems({
+          category_id: cat,
+          date: dt,
+          media_type: med,
+          search: q,
+          page,
+          limit,
+        });
+        if (reqId !== pickerReqIdRef.current) return;
+        const maxPage = Math.max(1, Math.ceil(res.total / limit));
+        if (page > maxPage) {
+          setPickerPage(maxPage);
+          return;
+        }
+        setVaultItems(res.items);
+        setPickerTotal(res.total);
+      } else {
+        // Fetch all matching items across pages so client-side status filtering & pagination stay accurate
+        const batchSize = 500;
+        const first = await api.getVaultItems({
+          category_id: cat,
+          date: dt,
+          media_type: med,
+          search: q,
+          page: 1,
+          limit: batchSize,
+        });
+        if (reqId !== pickerReqIdRef.current) return;
+        let allItems = [...first.items];
+        const totalBatches = Math.ceil(first.total / batchSize);
+        for (let p = 2; p <= totalBatches; p++) {
+          const nextRes = await api.getVaultItems({
+            category_id: cat,
+            date: dt,
+            media_type: med,
+            search: q,
+            page: p,
+            limit: batchSize,
+          });
+          if (reqId !== pickerReqIdRef.current) return;
+          allItems = allItems.concat(nextRes.items);
+        }
+        setVaultItems(allItems);
+        setPickerTotal(first.total);
+      }
     } catch (e) {
-      setVaultItems([]);
+      if (reqId === pickerReqIdRef.current) {
+        setVaultItems([]);
+        setPickerTotal(0);
+      }
+    } finally {
+      if (reqId === pickerReqIdRef.current) {
+        setPickerLoading(false);
+      }
     }
   };
 
@@ -366,12 +508,28 @@ export const PublishTab: React.FC<PublishTabProps> = ({
     }
   };
 
-  // Re-fetch when API filters change
+  // Reset picker page to 1 when filters or page size change
+  useEffect(() => {
+    setPickerPage(1);
+    if (pickerGridScrollRef.current) {
+      pickerGridScrollRef.current.scrollTop = 0;
+    }
+  }, [pickerCategory, pickerDate, pickerMediaType, pickerStatus, pickerSearch, pickerPageSize]);
+
+  // Re-fetch when API filters or pagination change
   useEffect(() => {
     if (activeDayIso) {
-      loadPickerVaultItems(pickerCategory, pickerDate, pickerMediaType, pickerSearch);
+      loadPickerVaultItems(
+        pickerCategory,
+        pickerDate,
+        pickerMediaType,
+        pickerSearch,
+        pickerPage,
+        pickerPageSize,
+        pickerStatus
+      );
     }
-  }, [pickerCategory, pickerDate, pickerMediaType, pickerSearch, activeDayIso]);
+  }, [pickerCategory, pickerDate, pickerMediaType, pickerSearch, pickerPage, pickerPageSize, pickerStatus, activeDayIso]);
 
   // Open modal for a day
   const openDayModal = async (iso: string) => {
@@ -383,10 +541,11 @@ export const PublishTab: React.FC<PublishTabProps> = ({
     setPickerDate('all');
     setPickerMediaType('all');
     setPickerStatus('all');
+    setPickerPage(1);
+    setPickerJumpInput('');
     setScheduleTime(getNextValidTime(iso));
     loadSavedGroups();
     loadPickerVaultDates();
-    loadPickerVaultItems('all', 'all', 'all', '');
   };
 
   const closeDayModal = () => {
@@ -400,14 +559,14 @@ export const PublishTab: React.FC<PublishTabProps> = ({
   };
 
   const handleSelectAllToggle = () => {
-    if (filteredItems.length === 0) return;
-    const allFilteredSelected = filteredItems.every((it) => selectedVaultIds.includes(it.id));
-    if (allFilteredSelected) {
-      const filteredIdSet = new Set(filteredItems.map((it) => it.id));
-      setSelectedVaultIds((prev) => prev.filter((id) => !filteredIdSet.has(id)));
+    if (displayedPickerItems.length === 0) return;
+    const allPageSelected = displayedPickerItems.every((it) => selectedVaultIds.includes(it.id));
+    if (allPageSelected) {
+      const pageIdSet = new Set(displayedPickerItems.map((it) => it.id));
+      setSelectedVaultIds((prev) => prev.filter((id) => !pageIdSet.has(id)));
     } else {
       const currentSet = new Set(selectedVaultIds);
-      const toAdd = filteredItems.map((it) => it.id).filter((id) => !currentSet.has(id));
+      const toAdd = displayedPickerItems.map((it) => it.id).filter((id) => !currentSet.has(id));
       setSelectedVaultIds((prev) => [...prev, ...toAdd]);
     }
   };
@@ -586,7 +745,25 @@ export const PublishTab: React.FC<PublishTabProps> = ({
             <span className="text-xs font-bold text-white uppercase tracking-wider">Chọn Nick Đăng:</span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Duplicate active nick for multi-stream publishing */}
+            {selectedAccId && (
+              <button
+                type="button"
+                onClick={() => handleDuplicateAccount(selectedAccId)}
+                disabled={duplicatingAccId !== null}
+                className="px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-50 cursor-pointer"
+                title="Nhân bản nick đang chọn thành một luồng đăng song song độc lập (tách profile Chromium riêng)"
+              >
+                {duplicatingAccId ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-300" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-indigo-400" />
+                )}
+                <span>Nhân bản nick</span>
+              </button>
+            )}
+
             {/* Auto publish toggle */}
             <button
               onClick={handleToggleAutoPublish}
@@ -632,7 +809,7 @@ export const PublishTab: React.FC<PublishTabProps> = ({
           </div>
         </div>
 
-        <div className="flex gap-2 overflow-x-auto no-scrollbar pb-0.5">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
           {accounts.map((acc) => {
             const isSelected = acc.id === selectedAccId;
             const dotColor =
@@ -641,17 +818,25 @@ export const PublishTab: React.FC<PublishTabProps> = ({
             const cnt = scheduleCounts[acc.id] || 0;
 
             return (
-              <button
+              <div
                 key={acc.id}
                 onClick={() => setSelectedAccId(acc.id)}
-                className={`shrink-0 flex items-center gap-2.5 pl-2 pr-3.5 py-2 rounded-xl border transition text-left ${
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedAccId(acc.id);
+                  }
+                }}
+                className={`group/nick shrink-0 flex items-center gap-2.5 pl-2 pr-2.5 py-2 rounded-xl border transition text-left cursor-pointer select-none ${
                   isSelected
                     ? 'bg-gradient-to-r from-indigo-600 to-violet-600 border-indigo-400 text-white shadow-md shadow-indigo-600/30'
                     : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:border-indigo-400 hover:text-white'
                 }`}
               >
                 <span
-                  className={`relative w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm ${
+                  className={`relative w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shrink-0 ${
                     isSelected ? 'bg-white/20' : 'bg-slate-800'
                   }`}
                 >
@@ -672,7 +857,7 @@ export const PublishTab: React.FC<PublishTabProps> = ({
                 </span>
                 {cnt > 0 && (
                   <span
-                    className={`ml-1 text-[11px] px-2 py-0.5 rounded-lg font-mono font-bold ${
+                    className={`ml-0.5 text-[11px] px-2 py-0.5 rounded-lg font-mono font-bold ${
                       isSelected ? 'bg-black/30 text-white' : 'bg-emerald-500/15 text-emerald-300'
                     }`}
                     title="Bài chờ đăng"
@@ -680,9 +865,66 @@ export const PublishTab: React.FC<PublishTabProps> = ({
                     {cnt}
                   </span>
                 )}
-              </button>
+                <div className="flex items-center gap-0.5 ml-1 pl-1.5 border-l border-white/15">
+                  <button
+                    type="button"
+                    disabled={duplicatingAccId !== null}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDuplicateAccount(acc.id);
+                    }}
+                    className={`p-1.5 rounded-lg transition cursor-pointer disabled:opacity-40 ${
+                      isSelected
+                        ? 'hover:bg-white/20 text-indigo-100 hover:text-white'
+                        : 'hover:bg-slate-800 text-slate-400 hover:text-indigo-300'
+                    }`}
+                    title={`Nhân bản "${acc.name}" thành luồng đăng mới`}
+                  >
+                    {duplicatingAccId === acc.id ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                  {acc.is_duplicate && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteDuplicateAccount(acc);
+                      }}
+                      className={`p-1.5 rounded-lg transition cursor-pointer ${
+                        isSelected
+                          ? 'hover:bg-rose-500/40 text-indigo-100 hover:text-white'
+                          : 'hover:bg-rose-500/15 text-slate-400 hover:text-rose-400'
+                      }`}
+                      title={`Xóa luồng nhân bản "${acc.name}"`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
             );
           })}
+
+          {/* Quick Duplicate Stream Button */}
+          {accounts.length > 0 && (
+            <button
+              type="button"
+              disabled={duplicatingAccId !== null}
+              onClick={() => handleDuplicateAccount(selectedAccId || accounts[0].id)}
+              className="shrink-0 flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-dashed border-slate-700 hover:border-indigo-400 bg-slate-900/50 hover:bg-indigo-500/10 text-slate-400 hover:text-indigo-200 text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+              title="Nhân bản nhanh nick đang chọn để chạy song song nhiều luồng đăng"
+            >
+              {duplicatingAccId ? (
+                <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+              ) : (
+                <Copy className="w-4 h-4 text-indigo-400" />
+              )}
+              <span>+ Nhân bản luồng</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1150,36 +1392,55 @@ export const PublishTab: React.FC<PublishTabProps> = ({
                       Chọn bài từ kho
                     </span>
                     <span className="text-xs px-2 py-0.5 rounded-lg font-mono font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                      {filteredItems.length} / {vaultItems.length} bài
+                      {pickerEffectiveTotal > 0
+                        ? `${pickerStartIdx}–${pickerEndIdx} / ${pickerEffectiveTotal} bài`
+                        : '0 bài'}
                     </span>
+                    {pickerTotalPages > 1 && (
+                      <span className="text-[11px] font-mono text-slate-400">
+                        Trang {safePickerPage}/{pickerTotalPages}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={handleSelectAllToggle}
-                      disabled={filteredItems.length === 0}
-                      className="px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-700/80 bg-slate-800/70 hover:bg-slate-700 text-slate-300 hover:text-white transition flex items-center gap-1.5 disabled:opacity-40"
+                      disabled={displayedPickerItems.length === 0}
+                      className="px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-700/80 bg-slate-800/70 hover:bg-slate-700 text-slate-300 hover:text-white transition flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
                     >
-                      {filteredItems.length > 0 &&
-                      filteredItems.every((it) => selectedVaultIds.includes(it.id)) ? (
+                      {displayedPickerItems.length > 0 &&
+                      displayedPickerItems.every((it) => selectedVaultIds.includes(it.id)) ? (
                         <>
                           <CheckSquare className="w-3.5 h-3.5 text-indigo-400" />
-                          <span>Bỏ chọn trang ({filteredItems.length})</span>
+                          <span>Bỏ chọn trang này ({displayedPickerItems.length})</span>
                         </>
                       ) : (
                         <>
                           <Square className="w-3.5 h-3.5 text-slate-400" />
-                          <span>Chọn tất cả ({filteredItems.length})</span>
+                          <span>Chọn trang này ({displayedPickerItems.length})</span>
                         </>
                       )}
                     </button>
+
+                    {selectedVaultIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedVaultIds([])}
+                        className="px-2 py-1 rounded-lg text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition flex items-center gap-1 cursor-pointer"
+                        title="Bỏ chọn tất cả bài đã chọn"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Bỏ chọn ({selectedVaultIds.length})</span>
+                      </button>
+                    )}
 
                     {isAnyFilterActive && (
                       <button
                         type="button"
                         onClick={handleResetFilters}
-                        className="px-2 py-1 rounded-lg text-xs text-rose-300 hover:text-rose-200 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 transition flex items-center gap-1"
+                        className="px-2 py-1 rounded-lg text-xs text-rose-300 hover:text-rose-200 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 transition flex items-center gap-1 cursor-pointer"
                         title="Đặt lại tất cả bộ lọc"
                       >
                         <RotateCcw className="w-3 h-3" />
@@ -1338,9 +1599,17 @@ export const PublishTab: React.FC<PublishTabProps> = ({
                 </div>
 
                 {/* Cards Grid */}
-                <div className="flex-1 overflow-y-auto pr-1 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3.5 min-h-0">
-                  {filteredItems.length === 0 ? (
-                    <div className="col-span-full rounded-xl border border-dashed border-slate-700/80 p-8 text-center text-xs text-slate-500 space-y-2.5">
+                <div
+                  ref={pickerGridScrollRef}
+                  className="flex-1 overflow-y-auto pr-1 min-h-0"
+                >
+                  {pickerLoading && displayedPickerItems.length === 0 ? (
+                    <div className="h-full min-h-[200px] flex items-center justify-center text-xs text-slate-400 gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
+                      <span>Đang tải bài viết từ kho...</span>
+                    </div>
+                  ) : displayedPickerItems.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-700/80 p-8 text-center text-xs text-slate-500 space-y-2.5">
                       <p>Không tìm thấy bài viết nào phù hợp với bộ lọc hiện tại.</p>
                       {isAnyFilterActive && (
                         <button
@@ -1354,76 +1623,207 @@ export const PublishTab: React.FC<PublishTabProps> = ({
                       )}
                     </div>
                   ) : (
-                    filteredItems.map((it) => {
-                      const selIndex = selectedVaultIds.indexOf(it.id);
-                      const isSel = selIndex !== -1;
-                      const isAlready = scheduledIdSet.has(it.id);
-                      const isVideo = (it.media_files || []).some((f) => f.type === 'video');
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3.5 content-start pb-2">
+                      {displayedPickerItems.map((it) => {
+                        const selIndex = selectedVaultIds.indexOf(it.id);
+                        const isSel = selIndex !== -1;
+                        const isAlready = scheduledIdSet.has(it.id);
+                        const isVideo = (it.media_files || []).some((f) => f.type === 'video');
 
-                      return (
-                        <div
-                          key={it.id}
-                          onClick={() => toggleSelectVault(it.id)}
-                          className={`group/card relative text-left rounded-xl overflow-hidden border-2 transition bg-slate-950 cursor-pointer select-none ${
-                            isSel
-                              ? 'border-indigo-500 shadow-lg shadow-indigo-600/30 ring-2 ring-indigo-400/40'
-                              : 'border-slate-800 hover:border-slate-600'
-                          }`}
-                        >
-                          <div className="aspect-[4/3] bg-slate-800 relative">
-                            {it.thumbnail && (
-                              <img
-                                src={it.thumbnail}
-                                alt=""
-                                className="w-full h-full object-cover"
-                                loading="lazy"
-                              />
-                            )}
-                            <span className="absolute top-1.5 left-1.5 text-[9px] font-bold font-mono px-1.5 py-0.5 rounded-md bg-black/70 text-white flex items-center gap-1">
-                              {isVideo ? <Film className="w-2.5 h-2.5" /> : <ImageIcon className="w-2.5 h-2.5" />}
-                              {isVideo ? 'VIDEO' : `${(it.media_files || []).length} ẢNH`}
-                            </span>
-
-                            {/* Badge order & selection */}
-                            <span
-                              className={`absolute top-1.5 right-1.5 min-w-[22px] h-[22px] px-1 rounded-md flex items-center justify-center font-mono text-[11px] font-bold transition shadow ${
-                                isSel
-                                  ? 'bg-indigo-600 text-white border border-indigo-400 shadow-indigo-500/50'
-                                  : 'bg-black/60 border border-white/30 text-transparent group-hover/card:border-white'
-                              }`}
-                            >
-                              {isSel ? `#${selIndex + 1}` : ''}
-                            </span>
-
-                            {isAlready && (
-                              <span className="absolute bottom-1.5 left-1.5 text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-600/90 text-white shadow">
-                                Đã có trong ngày
+                        return (
+                          <div
+                            key={it.id}
+                            onClick={() => toggleSelectVault(it.id)}
+                            className={`group/card relative flex flex-col text-left rounded-xl overflow-hidden border-2 transition bg-slate-950 cursor-pointer select-none ${
+                              isSel
+                                ? 'border-indigo-500 shadow-lg shadow-indigo-600/30 ring-2 ring-indigo-400/40'
+                                : 'border-slate-800 hover:border-slate-600'
+                            }`}
+                          >
+                            <div className="aspect-[4/3] w-full shrink-0 bg-slate-800 relative overflow-hidden">
+                              {it.thumbnail ? (
+                                <img
+                                  src={it.thumbnail}
+                                  alt=""
+                                  className="w-full h-full object-cover"
+                                  loading="lazy"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-slate-600">
+                                  {isVideo ? <Film className="w-6 h-6" /> : <ImageIcon className="w-6 h-6" />}
+                                </div>
+                              )}
+                              <span className="absolute top-1.5 left-1.5 text-[9px] font-bold font-mono px-1.5 py-0.5 rounded-md bg-black/70 text-white flex items-center gap-1">
+                                {isVideo ? <Film className="w-2.5 h-2.5" /> : <ImageIcon className="w-2.5 h-2.5" />}
+                                {isVideo ? 'VIDEO' : `${(it.media_files || []).length} ẢNH`}
                               </span>
-                            )}
 
-                            {/* 1-click select button on hover */}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleQuickSchedule(it.id);
-                              }}
-                              className="absolute bottom-1.5 right-1.5 px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[10px] shadow-lg shadow-indigo-600/50 flex items-center gap-1 transition opacity-0 group-hover/card:opacity-100"
-                              title="Lên lịch ngay bài này"
-                            >
-                              <CalendarPlus className="w-3 h-3" />
-                              <span>Chọn ngay</span>
-                            </button>
+                              {/* Badge order & selection */}
+                              <span
+                                className={`absolute top-1.5 right-1.5 min-w-[22px] h-[22px] px-1 rounded-md flex items-center justify-center font-mono text-[11px] font-bold transition shadow ${
+                                  isSel
+                                    ? 'bg-indigo-600 text-white border border-indigo-400 shadow-indigo-500/50'
+                                    : 'bg-black/60 border border-white/30 text-transparent group-hover/card:border-white'
+                                }`}
+                              >
+                                {isSel ? `#${selIndex + 1}` : ''}
+                              </span>
+
+                              {isAlready && (
+                                <span className="absolute bottom-1.5 left-1.5 text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-600/90 text-white shadow">
+                                  Đã có trong ngày
+                                </span>
+                              )}
+
+                              {/* 1-click select button on hover */}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleQuickSchedule(it.id);
+                                }}
+                                className="absolute bottom-1.5 right-1.5 px-2 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[10px] shadow-lg shadow-indigo-600/50 flex items-center gap-1 transition opacity-0 group-hover/card:opacity-100"
+                                title="Lên lịch ngay bài này"
+                              >
+                                <CalendarPlus className="w-3 h-3" />
+                                <span>Chọn ngay</span>
+                              </button>
+                            </div>
+
+                            <p className="p-2 text-[11px] text-slate-300 line-clamp-2 min-h-[2.75rem] leading-snug">
+                              {it.caption || it.title || '(Không có caption)'}
+                            </p>
                           </div>
-
-                          <p className="p-2 text-[11px] text-slate-300 line-clamp-2 min-h-[2.75rem]">
-                            {it.caption || it.title || '(Không có caption)'}
-                          </p>
-                        </div>
-                      );
-                    })
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
+
+                {/* Picker Pagination Bar */}
+                {pickerEffectiveTotal > 0 && (
+                  <div className="shrink-0 bg-slate-950/80 border border-slate-800/80 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                      <span>
+                        Hiển thị <strong className="text-white font-mono">{pickerStartIdx}–{pickerEndIdx}</strong> /{' '}
+                        <strong className="text-indigo-300 font-mono">{pickerEffectiveTotal}</strong> bài
+                      </span>
+                    </div>
+
+                    {pickerTotalPages > 1 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={safePickerPage <= 1 || pickerLoading}
+                          onClick={() => handlePickerPageChange(1)}
+                          className="p-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+                          title="Trang đầu"
+                        >
+                          <ChevronsLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safePickerPage <= 1 || pickerLoading}
+                          onClick={() => handlePickerPageChange(safePickerPage - 1)}
+                          className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400 disabled:opacity-35 disabled:cursor-not-allowed transition flex items-center gap-0.5 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                          <span>Trước</span>
+                        </button>
+
+                        {getPickerVisiblePages().map((p) => {
+                          if (typeof p !== 'number') {
+                            return (
+                              <span key={p} className="px-1 text-[11px] text-slate-500 select-none">
+                                ...
+                              </span>
+                            );
+                          }
+                          const isActive = p === safePickerPage;
+                          return (
+                            <button
+                              key={p}
+                              type="button"
+                              disabled={pickerLoading}
+                              onClick={() => handlePickerPageChange(p)}
+                              className={`min-w-[28px] h-[28px] px-2 rounded-lg text-[11px] font-mono font-bold transition border cursor-pointer ${
+                                isActive
+                                  ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white border-indigo-400/80 shadow-sm shadow-indigo-600/30'
+                                  : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400'
+                              }`}
+                            >
+                              {p}
+                            </button>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          disabled={safePickerPage >= pickerTotalPages || pickerLoading}
+                          onClick={() => handlePickerPageChange(safePickerPage + 1)}
+                          className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400 disabled:opacity-35 disabled:cursor-not-allowed transition flex items-center gap-0.5 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <span>Sau</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safePickerPage >= pickerTotalPages || pickerLoading}
+                          onClick={() => handlePickerPageChange(pickerTotalPages)}
+                          className="p-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-300 hover:text-white hover:border-indigo-400 disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+                          title="Trang cuối"
+                        >
+                          <ChevronsRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={pickerPageSize}
+                        onChange={(e) => setPickerPageSize(Number(e.target.value))}
+                        className="bg-slate-900 border border-slate-700/80 text-slate-200 text-[11px] font-semibold rounded-lg px-2 py-1 focus:ring-1 focus:ring-indigo-500 focus:outline-none cursor-pointer"
+                        title="Số bài hiển thị mỗi trang"
+                      >
+                        {[24, 36, 60, 100].map((sz) => (
+                          <option key={sz} value={sz}>
+                            {sz} / trang
+                          </option>
+                        ))}
+                      </select>
+
+                      {pickerTotalPages > 1 && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const num = parseInt(pickerJumpInput, 10);
+                            if (!isNaN(num)) {
+                              handlePickerPageChange(num);
+                              setPickerJumpInput('');
+                            }
+                          }}
+                          className="flex items-center gap-1"
+                        >
+                          <input
+                            type="number"
+                            min={1}
+                            max={pickerTotalPages}
+                            value={pickerJumpInput}
+                            onChange={(e) => setPickerJumpInput(e.target.value)}
+                            placeholder="Trang"
+                            className="w-14 bg-slate-900 border border-slate-700/80 rounded-lg px-1.5 py-1 text-[11px] text-slate-200 font-mono focus:ring-1 focus:ring-indigo-500 focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-indigo-600 text-slate-200 hover:text-white text-[11px] font-semibold border border-slate-700 hover:border-indigo-500 transition cursor-pointer"
+                          >
+                            Đi
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -231,8 +231,16 @@ class FacebookScraper:
                 'socket_timeout': 25,
             }
 
-            ffmpeg_path = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
-            if os.path.exists(ffmpeg_path):
+            ffmpeg_path = shutil.which("ffmpeg")
+            if not ffmpeg_path and os.path.exists("/opt/homebrew/bin/ffmpeg"):
+                ffmpeg_path = "/opt/homebrew/bin/ffmpeg"
+            if not ffmpeg_path and os.name == "nt":
+                import glob
+                pw_base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "ms-playwright")
+                pw_ffmpegs = glob.glob(os.path.join(pw_base, "ffmpeg-*", "ffmpeg-win64.exe"))
+                if pw_ffmpegs:
+                    ffmpeg_path = pw_ffmpegs[-1]
+            if ffmpeg_path and os.path.exists(ffmpeg_path):
                 ydl_opts['ffmpeg_location'] = ffmpeg_path
 
             tmp_cookie_file = None

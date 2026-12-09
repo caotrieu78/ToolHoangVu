@@ -537,12 +537,13 @@ class GroupScraperService:
                 browser = None
 
         except Exception as e:
-            logger.error(f"Error in group scraping job {job.id}: {e}", exc_info=True)
+            err_text = str(e).strip() or f"{type(e).__name__}: {repr(e)}"
+            logger.error(f"Error in group scraping job {job.id}: {err_text}", exc_info=True)
             job.status = "error"
-            job.error_message = str(e)
+            job.error_message = err_text
             await self.broadcast("error", {
                 "job_id": job.id,
-                "message": f"Lỗi trong quá trình cào: {str(e)}"
+                "message": f"Lỗi trong quá trình cào: {err_text}"
             })
         finally:
             if browser:

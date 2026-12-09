@@ -81,6 +81,9 @@ export interface Account {
   proxy?: string;
   status: string;
   is_active?: boolean;
+  is_duplicate?: boolean;
+  cloned_from?: string;
+  profile_dir?: string;
   created_at: number;
 }
 
