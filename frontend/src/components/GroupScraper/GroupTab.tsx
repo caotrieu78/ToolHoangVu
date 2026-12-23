@@ -80,6 +80,7 @@ export const GroupTab: React.FC<GroupTabProps> = ({ showToast, onTransferToBatch
   const [copiedSingleId, setCopiedSingleId] = useState<string | null>(null);
   const [searchFilter, setSearchFilter] = useState('');
   const [minLikes, setMinLikes] = useState<string>('');
+  const [maxLikes, setMaxLikes] = useState<string>('');
   const [startTime, setStartTime] = useState('00:00:00');
   const [endTime, setEndTime] = useState('23:59:59');
 
@@ -100,7 +101,7 @@ export const GroupTab: React.FC<GroupTabProps> = ({ showToast, onTransferToBatch
       }
     }).catch(() => {});
 
-    api.getSavedGroups().then((groups) => {
+    api.getSavedGroups({ purpose: 'scrape' }).then((groups) => {
       setSavedGroups(groups);
       if (groups.length > 0) {
         const stored = localStorage.getItem('selected_group_target');
@@ -281,12 +282,14 @@ export const GroupTab: React.FC<GroupTabProps> = ({ showToast, onTransferToBatch
       setLogs([]);
       setSearchFilter('');
       setMinLikes('');
+      setMaxLikes('');
       showToast('Đã làm mới danh sách kết quả!', 'success');
     } catch (e) {
       setActiveJob(null);
       setLogs([]);
       setSearchFilter('');
       setMinLikes('');
+      setMaxLikes('');
       showToast('Đã làm mới danh sách kết quả!', 'success');
     }
   };
@@ -298,6 +301,12 @@ export const GroupTab: React.FC<GroupTabProps> = ({ showToast, onTransferToBatch
     if (minLikes.trim() !== '') {
       const minVal = parseInt(minLikes.trim(), 10);
       if (!isNaN(minVal) && (p.like_count ?? 0) < minVal) {
+        return false;
+      }
+    }
+    if (maxLikes.trim() !== '') {
+      const maxVal = parseInt(maxLikes.trim(), 10);
+      if (!isNaN(maxVal) && (p.like_count ?? 0) > maxVal) {
         return false;
       }
     }
@@ -633,31 +642,45 @@ export const GroupTab: React.FC<GroupTabProps> = ({ showToast, onTransferToBatch
             </div>
           </div>
 
-          {/* Min Likes Filter - Compact Box */}
+          {/* Min-Max Likes Filter - Compact Box */}
           <div>
             <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1.5 flex items-center justify-between">
               <span className="flex items-center gap-1.5 truncate">
                 <ThumbsUp className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                 Lọc Like
               </span>
-              <span className="text-[10px] font-mono text-slate-400 shrink-0">&ge; n like</span>
+              <span className="text-[10px] font-mono text-slate-400 shrink-0">từ – đến</span>
             </label>
-            <div className="relative">
+            <div className="flex items-center gap-1.5">
               <input
                 type="number"
                 min="0"
                 value={minLikes}
                 onChange={(e) => setMinLikes(e.target.value)}
                 disabled={isRunning}
-                placeholder="VD: 5"
-                className="w-full bg-slate-950 border border-slate-700/80 rounded-xl px-3 py-2.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono transition-all disabled:opacity-60 text-center"
-                title="Lọc bài viết có số like lớn hơn hoặc bằng N (để trống lấy tất cả)"
+                placeholder="Từ"
+                className="w-full bg-slate-950 border border-slate-700/80 rounded-xl px-2 py-2.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono transition-all disabled:opacity-60 text-center"
+                title="Số like tối thiểu (để trống nếu không giới hạn dưới)"
               />
-              {minLikes && !isRunning && (
+              <span className="text-slate-500 text-xs shrink-0">–</span>
+              <input
+                type="number"
+                min="0"
+                value={maxLikes}
+                onChange={(e) => setMaxLikes(e.target.value)}
+                disabled={isRunning}
+                placeholder="Đến"
+                className="w-full bg-slate-950 border border-slate-700/80 rounded-xl px-2 py-2.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono transition-all disabled:opacity-60 text-center"
+                title="Số like tối đa (để trống nếu không giới hạn trên)"
+              />
+              {(minLikes || maxLikes) && !isRunning && (
                 <button
                   type="button"
-                  onClick={() => setMinLikes('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-white"
+                  onClick={() => {
+                    setMinLikes('');
+                    setMaxLikes('');
+                  }}
+                  className="text-xs text-slate-400 hover:text-white px-1 shrink-0"
                   title="Xoá điều kiện like"
                 >
                   ✕
@@ -749,7 +772,7 @@ export const GroupTab: React.FC<GroupTabProps> = ({ showToast, onTransferToBatch
           <div className="flex items-center gap-2.5">
             <h2 className="font-bold text-base text-white">Danh Sách Link Thu Thập Được</h2>
             <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-indigo-600/30 text-indigo-300 border border-indigo-500/40">
-              {minLikes ? `${filteredPosts.length} / ${allPosts.length} link` : `${allPosts.length} link`}
+              {(minLikes || maxLikes) ? `${filteredPosts.length} / ${allPosts.length} link` : `${allPosts.length} link`}
             </span>
           </div>
 
@@ -828,13 +851,27 @@ export const GroupTab: React.FC<GroupTabProps> = ({ showToast, onTransferToBatch
                 value={minLikes}
                 onChange={(e) => setMinLikes(e.target.value)}
                 placeholder="0"
-                className="w-16 bg-slate-900 border border-slate-700/80 rounded px-1.5 py-0.5 text-xs text-slate-200 placeholder-slate-600 focus:outline-none text-center font-mono"
+                title="Số like tối thiểu"
+                className="w-16 bg-slate-900 border border-slate-700/80 rounded px-1.5 py-0.5 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-center font-mono"
               />
-              <span className="text-xs text-slate-400 whitespace-nowrap">like trở lên</span>
-              {minLikes && (
+              <span className="text-xs text-slate-400 whitespace-nowrap">đến</span>
+              <input
+                type="number"
+                min="0"
+                value={maxLikes}
+                onChange={(e) => setMaxLikes(e.target.value)}
+                placeholder="∞"
+                title="Số like tối đa (để trống = không giới hạn)"
+                className="w-16 bg-slate-900 border border-slate-700/80 rounded px-1.5 py-0.5 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-indigo-500 text-center font-mono"
+              />
+              <span className="text-xs text-slate-400 whitespace-nowrap">like</span>
+              {(minLikes || maxLikes) && (
                 <button
                   type="button"
-                  onClick={() => setMinLikes('')}
+                  onClick={() => {
+                    setMinLikes('');
+                    setMaxLikes('');
+                  }}
                   className="text-slate-500 hover:text-slate-300 text-xs px-1 ml-0.5"
                   title="Xoá lọc like"
                 >
@@ -852,12 +889,19 @@ export const GroupTab: React.FC<GroupTabProps> = ({ showToast, onTransferToBatch
               Không có bài viết nào phù hợp với điều kiện lọc
             </p>
             <p className="text-[11px] text-slate-500">
-              {minLikes ? `(Không có bài viết nào từ ${minLikes} like trở lên)` : ''}
+              {minLikes && maxLikes
+                ? `(Không có bài viết nào trong khoảng ${minLikes} – ${maxLikes} like)`
+                : minLikes
+                  ? `(Không có bài viết nào từ ${minLikes} like trở lên)`
+                  : maxLikes
+                    ? `(Không có bài viết nào từ ${maxLikes} like trở xuống)`
+                    : ''}
             </p>
             <button
               type="button"
               onClick={() => {
                 setMinLikes('');
+                setMaxLikes('');
                 setSearchFilter('');
               }}
               className="text-xs text-indigo-400 hover:underline pt-1 inline-block"

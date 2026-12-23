@@ -10,6 +10,7 @@ from app.api.endpoints import (
     schedules_router,
     group_router,
     saved_groups_router,
+    fanpages_router,
     publish_router
 )
 
@@ -24,4 +25,5 @@ api_router.include_router(accounts_router)
 api_router.include_router(schedules_router)
 api_router.include_router(group_router)
 api_router.include_router(saved_groups_router)
+api_router.include_router(fanpages_router)
 api_router.include_router(publish_router)

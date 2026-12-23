@@ -94,6 +94,21 @@ export interface SavedGroup {
   url: string;
   category?: string;
   note?: string;
+  for_scrape?: boolean;
+  for_publish?: boolean;
+  created_at?: number;
+}
+
+export interface Fanpage {
+  id: string;
+  account_id: string;
+  account_uid: string;
+  account_name: string;
+  page_id: string;
+  name: string;
+  url: string;
+  avatar?: string;
+  note?: string;
   created_at?: number;
 }
 
@@ -112,9 +127,13 @@ export interface ScheduleItem {
   date: string; // YYYY-MM-DD
   time: string; // HH:mm
   status: 'pending' | 'posting' | 'posted' | 'failed';
-  target_type?: 'profile' | 'group';
+  target_type?: 'profile' | 'group' | 'fanpage';
   target_group_id?: string;
   target_group_name?: string;
+  target_page_id?: string;
+  target_page_name?: string;
+  post_as_page_id?: string;
+  post_as_page_name?: string;
   post_url?: string;
   posted_at?: number;
   error_message?: string;

@@ -12,6 +12,8 @@ class SavedGroupCreate(BaseModel):
     name: Optional[str] = None
     category: Optional[str] = None
     note: Optional[str] = None
+    for_scrape: Optional[bool] = True
+    for_publish: Optional[bool] = True
 
 
 class SavedGroupUpdate(BaseModel):
@@ -21,11 +23,15 @@ class SavedGroupUpdate(BaseModel):
     url: Optional[str] = None
     category: Optional[str] = None
     note: Optional[str] = None
+    for_scrape: Optional[bool] = None
+    for_publish: Optional[bool] = None
 
 
 class SavedGroupBulkImport(BaseModel):
     raw_text: str
     default_category: Optional[str] = None
+    for_scrape: Optional[bool] = True
+    for_publish: Optional[bool] = True
 
 
 class CategoryCreate(BaseModel):
@@ -36,8 +42,9 @@ class CategoryCreate(BaseModel):
 def list_saved_groups(
     category: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    purpose: Optional[str] = Query(None),
 ):
-    return {"status": "success", "data": saved_group_service.list(category, search)}
+    return {"status": "success", "data": saved_group_service.list(category, search, purpose)}
 
 
 @router.get("/categories")
@@ -68,6 +75,8 @@ def add_saved_group(req: SavedGroupCreate):
             name=req.name,
             category=req.category,
             note=req.note,
+            for_scrape=True if req.for_scrape is None else req.for_scrape,
+            for_publish=True if req.for_publish is None else req.for_publish,
         )
         return {"status": "success", "data": item}
     except Exception as e:
@@ -92,7 +101,12 @@ def delete_saved_group(group_id: str):
 @router.post("/bulk")
 def import_bulk_groups(req: SavedGroupBulkImport):
     try:
-        count = saved_group_service.import_bulk(req.raw_text, req.default_category)
+        count = saved_group_service.import_bulk(
+            req.raw_text,
+            req.default_category,
+            for_scrape=True if req.for_scrape is None else req.for_scrape,
+            for_publish=True if req.for_publish is None else req.for_publish,
+        )
         return {"status": "success", "data": {"imported": count}}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

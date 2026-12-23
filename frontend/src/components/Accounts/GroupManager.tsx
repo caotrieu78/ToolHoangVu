@@ -13,6 +13,8 @@ import {
   RefreshCw,
   Send,
   Link2,
+  CheckSquare,
+  Square,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { SavedGroup } from '../../types';
@@ -26,6 +28,16 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
   const [groups, setGroups] = useState<SavedGroup[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [purposeFilter, setPurposeFilter] = useState<'all' | 'scrape' | 'publish'>(() => {
+    const saved = localStorage.getItem('group_manager_purpose_filter');
+    if (saved === 'all' || saved === 'scrape' || saved === 'publish') return saved;
+    return 'all';
+  });
+
+  useEffect(() => {
+    localStorage.setItem('group_manager_purpose_filter', purposeFilter);
+  }, [purposeFilter]);
+  const [togglingKey, setTogglingKey] = useState<string | null>(null);
 
   // Modals
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -35,9 +47,13 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
   // Single Group Form
   const [inputUrlOrId, setInputUrlOrId] = useState('');
   const [groupName, setGroupName] = useState('');
+  const [formForScrape, setFormForScrape] = useState(true);
+  const [formForPublish, setFormForPublish] = useState(true);
 
   // Bulk Import Form
   const [bulkRawText, setBulkRawText] = useState('');
+  const [bulkForScrape, setBulkForScrape] = useState(true);
+  const [bulkForPublish, setBulkForPublish] = useState(true);
 
   // Copied state indicator
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -106,15 +122,44 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
     }
   };
 
+  const handleTogglePurpose = async (g: SavedGroup, field: 'for_scrape' | 'for_publish') => {
+    const key = `${g.id}_${field}`;
+    if (togglingKey === key) return;
+    const currentScrape = g.for_scrape !== false;
+    const currentPublish = g.for_publish !== false;
+    const nextVal = field === 'for_scrape' ? !currentScrape : !currentPublish;
+
+    // Optimistic update
+    setGroups((prev) =>
+      prev.map((item) => (item.id === g.id ? { ...item, [field]: nextVal } : item))
+    );
+    setTogglingKey(key);
+    try {
+      await api.updateSavedGroup(g.id, { [field]: nextVal });
+    } catch (e: any) {
+      // Revert on error
+      setGroups((prev) =>
+        prev.map((item) => (item.id === g.id ? { ...item, [field]: !nextVal } : item))
+      );
+      showToast(e.message || 'Lỗi cập nhật mục đích nhóm', 'error');
+    } finally {
+      setTogglingKey(null);
+    }
+  };
+
   const handleOpenCreate = (g?: SavedGroup) => {
     if (g) {
       setEditingGroup(g);
       setInputUrlOrId(g.url || g.group_id);
       setGroupName(g.name);
+      setFormForScrape(g.for_scrape !== false);
+      setFormForPublish(g.for_publish !== false);
     } else {
       setEditingGroup(null);
       setInputUrlOrId('');
       setGroupName('');
+      setFormForScrape(purposeFilter === 'publish' ? false : true);
+      setFormForPublish(purposeFilter === 'scrape' ? false : true);
     }
     setShowCreateModal(true);
   };
@@ -126,18 +171,26 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
       showToast('Vui lòng nhập Link hoặc ID nhóm Facebook!', 'error');
       return;
     }
+    if (!formForScrape && !formForPublish) {
+      showToast('Vui lòng tick chọn ít nhất 1 mục đích (Cào bài hoặc Đăng bài)!', 'error');
+      return;
+    }
 
     try {
       if (editingGroup) {
         await api.updateSavedGroup(editingGroup.id, {
           group_input: raw,
           name: groupName.trim() || undefined,
+          for_scrape: formForScrape,
+          for_publish: formForPublish,
         });
         showToast('Đã cập nhật thông tin nhóm!', 'success');
       } else {
         await api.addSavedGroup({
           group_input: raw,
           name: groupName.trim() || undefined,
+          for_scrape: formForScrape,
+          for_publish: formForPublish,
         });
         showToast('Đã thêm nhóm Facebook mới!', 'success');
       }
@@ -165,9 +218,15 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
       showToast('Vui lòng nhập danh sách nhóm!', 'error');
       return;
     }
+    if (!bulkForScrape && !bulkForPublish) {
+      showToast('Vui lòng tick chọn ít nhất 1 mục đích (Cào bài hoặc Đăng bài)!', 'error');
+      return;
+    }
     try {
       const res = await api.importBulkSavedGroups({
         raw_text: bulkRawText,
+        for_scrape: bulkForScrape,
+        for_publish: bulkForPublish,
       });
       showToast(`Đã nhập thành công ${res.imported} nhóm!`, 'success');
       setShowBulkModal(false);
@@ -178,15 +237,24 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
     }
   };
 
+  const scrapeCount = useMemo(() => groups.filter((g) => g.for_scrape !== false).length, [groups]);
+  const publishCount = useMemo(() => groups.filter((g) => g.for_publish !== false).length, [groups]);
+
   const filteredGroups = useMemo(() => {
-    if (!searchQuery.trim()) return groups;
+    let list = groups;
+    if (purposeFilter === 'scrape') {
+      list = list.filter((g) => g.for_scrape !== false);
+    } else if (purposeFilter === 'publish') {
+      list = list.filter((g) => g.for_publish !== false);
+    }
+    if (!searchQuery.trim()) return list;
     const q = searchQuery.toLowerCase().trim();
-    return groups.filter(
+    return list.filter(
       (g) =>
         g.name.toLowerCase().includes(q) ||
         g.group_id.toLowerCase().includes(q)
     );
-  }, [groups, searchQuery]);
+  }, [groups, searchQuery, purposeFilter]);
 
   return (
     <div className="space-y-4">
@@ -237,30 +305,75 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
           </div>
         </div>
 
-        {/* Search Filter */}
-        <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-3">
-          <div className="relative w-full sm:w-80">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm theo tên hoặc ID nhóm..."
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 font-medium"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            )}
+        {/* Purpose Filter Tabs + Search Filter */}
+        <div className="pt-3 border-t border-slate-800/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPurposeFilter('all')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 cursor-pointer ${
+                purposeFilter === 'all'
+                  ? 'bg-slate-700 text-white border-slate-500 shadow-sm'
+                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+              }`}
+            >
+              <span>Tất cả</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-black/30">{groups.length}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPurposeFilter('scrape')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 cursor-pointer ${
+                purposeFilter === 'scrape'
+                  ? 'bg-indigo-600 text-white border-indigo-400 shadow-md shadow-indigo-600/30'
+                  : 'bg-slate-900 border-slate-800 text-indigo-300/80 hover:text-indigo-200 hover:border-indigo-500/40'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Group để Cào</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-black/30">{scrapeCount}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPurposeFilter('publish')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 cursor-pointer ${
+                purposeFilter === 'publish'
+                  ? 'bg-purple-600 text-white border-purple-400 shadow-md shadow-purple-600/30'
+                  : 'bg-slate-900 border-slate-800 text-purple-300/80 hover:text-purple-200 hover:border-purple-500/40'
+              }`}
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Group để Đăng</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-black/30">{publishCount}</span>
+            </button>
           </div>
 
-          <span className="text-xs text-slate-500 hidden sm:inline">
-            Hiển thị {filteredGroups.length} / {groups.length} nhóm
-          </span>
+          <div className="flex items-center gap-3">
+            <div className="relative w-full sm:w-72">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Tìm theo tên hoặc ID nhóm..."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500 font-medium"
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            <span className="text-xs text-slate-500 hidden xl:inline whitespace-nowrap">
+              {filteredGroups.length} / {groups.length} nhóm
+            </span>
+          </div>
         </div>
       </div>
 
@@ -302,6 +415,7 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
               <thead>
                 <tr className="border-b border-slate-800 text-[11px] font-bold text-slate-400 uppercase tracking-wider bg-slate-950/60">
                   <th className="py-3.5 px-5">Tên Nhóm & ID</th>
+                  <th className="py-3.5 px-4">Phân Loại (Checklist)</th>
                   <th className="py-3.5 px-4">Đường Dẫn Facebook</th>
                   <th className="py-3.5 px-5 text-right">Thao Tác</th>
                 </tr>
@@ -411,6 +525,49 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
                         )}
                       </td>
 
+                      {/* Checklist: Scrape vs Publish (can check both) */}
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePurpose(g, 'for_scrape')}
+                            disabled={togglingKey === `${g.id}_for_scrape`}
+                            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer select-none ${
+                              g.for_scrape !== false
+                                ? 'bg-indigo-500/20 border-indigo-500/50 text-indigo-200 hover:bg-indigo-500/30'
+                                : 'bg-slate-900/70 border-slate-800 text-slate-500 hover:text-slate-300 hover:border-slate-700'
+                            }`}
+                            title="Tick để nhóm này hiển thị trong mục Cào bài"
+                          >
+                            {g.for_scrape !== false ? (
+                              <CheckSquare className="w-3.5 h-3.5 text-indigo-400" />
+                            ) : (
+                              <Square className="w-3.5 h-3.5 text-slate-600" />
+                            )}
+                            <span>Để Cào</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePurpose(g, 'for_publish')}
+                            disabled={togglingKey === `${g.id}_for_publish`}
+                            className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer select-none ${
+                              g.for_publish !== false
+                                ? 'bg-purple-500/20 border-purple-500/50 text-purple-200 hover:bg-purple-500/30'
+                                : 'bg-slate-900/70 border-slate-800 text-slate-500 hover:text-slate-300 hover:border-slate-700'
+                            }`}
+                            title="Tick để nhóm này hiển thị trong mục Đăng bài"
+                          >
+                            {g.for_publish !== false ? (
+                              <CheckSquare className="w-3.5 h-3.5 text-purple-400" />
+                            ) : (
+                              <Square className="w-3.5 h-3.5 text-slate-600" />
+                            )}
+                            <span>Để Đăng</span>
+                          </button>
+                        </div>
+                      </td>
+
                       {/* URL */}
                       <td className="py-3.5 px-4 max-w-sm">
                         <div className="flex items-center gap-2 truncate">
@@ -440,29 +597,33 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
                         <div className="flex items-center justify-end gap-1.5">
                           {onNavigateTab && (
                             <>
-                              <button
-                                onClick={() => {
-                                  localStorage.setItem('selected_group_target', g.group_id);
-                                  onNavigateTab('group');
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
-                                title="Chuyển sang tab Cào bài nhóm này"
-                              >
-                                <Link2 className="w-3 h-3" />
-                                Cào bài
-                              </button>
+                              {g.for_scrape !== false && (
+                                <button
+                                  onClick={() => {
+                                    localStorage.setItem('selected_group_target', g.group_id);
+                                    onNavigateTab('group');
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                                  title="Chuyển sang tab Cào bài nhóm này"
+                                >
+                                  <Link2 className="w-3 h-3" />
+                                  Cào bài
+                                </button>
+                              )}
 
-                              <button
-                                onClick={() => {
-                                  localStorage.setItem('selected_group_publish', g.group_id);
-                                  onNavigateTab('publish');
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
-                                title="Chuyển sang tab Đăng bài lên nhóm này"
-                              >
-                                <Send className="w-3 h-3" />
-                                Đăng bài
-                              </button>
+                              {g.for_publish !== false && (
+                                <button
+                                  onClick={() => {
+                                    localStorage.setItem('selected_group_publish', g.group_id);
+                                    onNavigateTab('publish');
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 text-xs font-semibold transition flex items-center gap-1 cursor-pointer"
+                                  title="Chuyển sang tab Đăng bài lên nhóm này"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  Đăng bài
+                                </button>
+                              )}
                             </>
                           )}
 
@@ -555,6 +716,53 @@ export const GroupManager: React.FC<GroupManagerProps> = ({ showToast, onNavigat
                 />
               </div>
 
+              <div>
+                <label className="block font-semibold text-slate-300 mb-2">
+                  Phân loại mục đích (có thể chọn cả 2):
+                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setFormForScrape((v) => !v)}
+                    className={`p-3 rounded-xl border text-left transition flex items-center gap-2.5 cursor-pointer ${
+                      formForScrape
+                        ? 'bg-indigo-500/15 border-indigo-500/60 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    {formForScrape ? (
+                      <CheckSquare className="w-4 h-4 text-indigo-400 shrink-0" />
+                    ) : (
+                      <Square className="w-4 h-4 text-slate-600 shrink-0" />
+                    )}
+                    <div>
+                      <div className="font-bold text-xs">Group để Cào</div>
+                      <div className="text-[10px] text-slate-400">Hiện ở mục Cào bài</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setFormForPublish((v) => !v)}
+                    className={`p-3 rounded-xl border text-left transition flex items-center gap-2.5 cursor-pointer ${
+                      formForPublish
+                        ? 'bg-purple-500/15 border-purple-500/60 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    {formForPublish ? (
+                      <CheckSquare className="w-4 h-4 text-purple-400 shrink-0" />
+                    ) : (
+                      <Square className="w-4 h-4 text-slate-600 shrink-0" />
+                    )}
+                    <div>
+                      <div className="font-bold text-xs">Group để Đăng</div>
+                      <div className="text-[10px] text-slate-400">Hiện ở mục Đăng bài</div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">
                 <button
                   type="button"
@@ -617,6 +825,47 @@ https://www.facebook.com/groups/yeuthucungvn|Yêu Thú Cưng VN
 10928192837192|Chợ Đồ Cũ Sài Gòn`}
                   className="w-full bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs text-white font-mono focus:border-purple-500 focus:ring-1 focus:ring-purple-500 focus:outline-none"
                 />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-300 mb-2">
+                  Áp dụng phân loại cho các nhóm nhập (có thể chọn cả 2):
+                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setBulkForScrape((v) => !v)}
+                    className={`p-2.5 rounded-xl border text-left transition flex items-center gap-2 cursor-pointer ${
+                      bulkForScrape
+                        ? 'bg-indigo-500/15 border-indigo-500/60 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    {bulkForScrape ? (
+                      <CheckSquare className="w-4 h-4 text-indigo-400 shrink-0" />
+                    ) : (
+                      <Square className="w-4 h-4 text-slate-600 shrink-0" />
+                    )}
+                    <span className="font-bold text-xs">Group để Cào</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setBulkForPublish((v) => !v)}
+                    className={`p-2.5 rounded-xl border text-left transition flex items-center gap-2 cursor-pointer ${
+                      bulkForPublish
+                        ? 'bg-purple-500/15 border-purple-500/60 text-white'
+                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    {bulkForPublish ? (
+                      <CheckSquare className="w-4 h-4 text-purple-400 shrink-0" />
+                    ) : (
+                      <Square className="w-4 h-4 text-slate-600 shrink-0" />
+                    )}
+                    <span className="font-bold text-xs">Group để Đăng</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-800">

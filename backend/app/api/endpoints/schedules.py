@@ -19,6 +19,10 @@ class ScheduleItemInput(BaseModel):
     target_type: Optional[str] = "group"
     target_group_id: Optional[str] = None
     target_group_name: Optional[str] = None
+    target_page_id: Optional[str] = None
+    target_page_name: Optional[str] = None
+    post_as_page_id: Optional[str] = None
+    post_as_page_name: Optional[str] = None
 
 
 class ScheduleCreate(BaseModel):
@@ -30,6 +34,10 @@ class ScheduleCreate(BaseModel):
     target_type: Optional[str] = "group"
     target_group_id: Optional[str] = None
     target_group_name: Optional[str] = None
+    target_page_id: Optional[str] = None
+    target_page_name: Optional[str] = None
+    post_as_page_id: Optional[str] = None
+    post_as_page_name: Optional[str] = None
 
 
 class ScheduleUpdate(BaseModel):
@@ -39,6 +47,10 @@ class ScheduleUpdate(BaseModel):
     target_type: Optional[str] = None
     target_group_id: Optional[str] = None
     target_group_name: Optional[str] = None
+    target_page_id: Optional[str] = None
+    target_page_name: Optional[str] = None
+    post_as_page_id: Optional[str] = None
+    post_as_page_name: Optional[str] = None
 
 
 def _with_item(s: dict) -> dict:
@@ -57,14 +69,24 @@ def _with_item(s: dict) -> dict:
 
 
 @router.get("")
-def list_schedules(account_id: Optional[str] = Query(None), month: Optional[str] = Query(None)):
-    items = [_with_item(s) for s in schedule_service.list(account_id, month)]
+def list_schedules(
+    account_id: Optional[str] = Query(None),
+    month: Optional[str] = Query(None),
+    page_id: Optional[str] = Query(None),
+    mode: Optional[str] = Query(None),
+):
+    items = [_with_item(s) for s in schedule_service.list(account_id=account_id, month=month, page_id=page_id, mode=mode)]
     return {"status": "success", "data": items}
 
 
 @router.get("/counts")
 def schedule_counts():
     return {"status": "success", "data": schedule_service.counts_by_account()}
+
+
+@router.get("/page-counts")
+def schedule_page_counts():
+    return {"status": "success", "data": schedule_service.counts_by_page()}
 
 
 @router.post("")
@@ -105,6 +127,10 @@ def create_schedules(req: ScheduleCreate):
                 "target_type": it.target_type or req.target_type or "group",
                 "target_group_id": it.target_group_id if it.target_group_id is not None else req.target_group_id,
                 "target_group_name": it.target_group_name if it.target_group_name is not None else req.target_group_name,
+                "target_page_id": it.target_page_id if it.target_page_id is not None else req.target_page_id,
+                "target_page_name": it.target_page_name if it.target_page_name is not None else req.target_page_name,
+                "post_as_page_id": it.post_as_page_id if it.post_as_page_id is not None else req.post_as_page_id,
+                "post_as_page_name": it.post_as_page_name if it.post_as_page_name is not None else req.post_as_page_name,
             })
         created = schedule_service.create_batch(
             req.account_id,
@@ -113,6 +139,10 @@ def create_schedules(req: ScheduleCreate):
             default_target_type=req.target_type or "group",
             default_group_id=req.target_group_id,
             default_group_name=req.target_group_name,
+            default_page_id=req.target_page_id,
+            default_page_name=req.target_page_name,
+            default_post_as_page_id=req.post_as_page_id,
+            default_post_as_page_name=req.post_as_page_name,
         )
         return {"status": "success", "data": [_with_item(s) for s in created]}
 
@@ -128,6 +158,10 @@ def create_schedules(req: ScheduleCreate):
         target_type=req.target_type or "group",
         target_group_id=req.target_group_id,
         target_group_name=req.target_group_name,
+        target_page_id=req.target_page_id,
+        target_page_name=req.target_page_name,
+        post_as_page_id=req.post_as_page_id,
+        post_as_page_name=req.post_as_page_name,
     )
     return {"status": "success", "data": [_with_item(s) for s in created]}
 
@@ -156,7 +190,7 @@ def update_schedule(sch_id: str, req: ScheduleUpdate):
                 detail=f"Không thể chọn giờ ({target_time}) trong quá khứ. Giờ hiện tại là {current_time_str}."
             )
 
-    s = schedule_service.update(sch_id, req.model_dump())
+    s = schedule_service.update(sch_id, req.model_dump(exclude_none=True))
     if not s:
         raise HTTPException(status_code=404, detail="Không tìm thấy lịch đăng")
     return {"status": "success", "data": _with_item(s)}

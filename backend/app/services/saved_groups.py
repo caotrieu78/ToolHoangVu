@@ -101,10 +101,26 @@ class SavedGroupService:
             return m.group(1).strip().strip('/')
         return s.strip('/')
 
-    def list(self, category: Optional[str] = None, search: Optional[str] = None) -> List[Dict[str, Any]]:
-        items = self._load()
+    def _normalize(self, it: Dict[str, Any]) -> Dict[str, Any]:
+        if "for_scrape" not in it:
+            it["for_scrape"] = True
+        if "for_publish" not in it:
+            it["for_publish"] = True
+        return it
+
+    def list(
+        self,
+        category: Optional[str] = None,
+        search: Optional[str] = None,
+        purpose: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        items = [self._normalize(it) for it in self._load()]
         if category and category != "all":
             items = [it for it in items if it.get("category") == category]
+        if purpose == "scrape":
+            items = [it for it in items if bool(it.get("for_scrape", True))]
+        elif purpose == "publish":
+            items = [it for it in items if bool(it.get("for_publish", True))]
         if search and search.strip():
             q = search.strip().lower()
             items = [
@@ -123,6 +139,8 @@ class SavedGroupService:
         name: Optional[str] = None,
         category: Optional[str] = None,
         note: Optional[str] = None,
+        for_scrape: bool = True,
+        for_publish: bool = True,
     ) -> Dict[str, Any]:
         group_id = self.parse_group_identifier(raw_input)
         if not group_id:
@@ -141,8 +159,10 @@ class SavedGroupService:
                     it["category"] = cat_clean
                 if note is not None:
                     it["note"] = note_clean
+                it["for_scrape"] = bool(for_scrape)
+                it["for_publish"] = bool(for_publish)
                 self._save(items)
-                return it
+                return self._normalize(it)
 
         entry = {
             "id": f"grp_{uuid.uuid4().hex[:8]}",
@@ -151,6 +171,8 @@ class SavedGroupService:
             "category": cat_clean,
             "url": f"https://www.facebook.com/groups/{group_id}",
             "note": note_clean,
+            "for_scrape": bool(for_scrape),
+            "for_publish": bool(for_publish),
             "created_at": int(time.time()),
         }
         items.insert(0, entry)
@@ -162,6 +184,7 @@ class SavedGroupService:
         target = None
         for it in items:
             if it.get("id") == item_id or it.get("group_id") == item_id:
+                self._normalize(it)
                 raw_input = patch.get("group_input") or patch.get("group_id")
                 if raw_input and str(raw_input).strip():
                     new_gid = self.parse_group_identifier(str(raw_input))
@@ -179,6 +202,11 @@ class SavedGroupService:
                     if k in patch and patch[k] is not None:
                         it[k] = patch[k]
 
+                if "for_scrape" in patch and patch["for_scrape"] is not None:
+                    it["for_scrape"] = bool(patch["for_scrape"])
+                if "for_publish" in patch and patch["for_publish"] is not None:
+                    it["for_publish"] = bool(patch["for_publish"])
+
                 target = it
                 break
         if target:
@@ -193,7 +221,13 @@ class SavedGroupService:
             return True
         return False
 
-    def import_bulk(self, raw_text: str, default_category: Optional[str] = None) -> int:
+    def import_bulk(
+        self,
+        raw_text: str,
+        default_category: Optional[str] = None,
+        for_scrape: bool = True,
+        for_publish: bool = True,
+    ) -> int:
         lines = [l.strip() for l in raw_text.split("\n") if l.strip()]
         imported_count = 0
         def_cat = (default_category or "").strip() or "Mặc định"
@@ -216,6 +250,8 @@ class SavedGroupService:
                 existing = existing_ids[group_id]
                 existing["name"] = name
                 existing["category"] = cat
+                existing["for_scrape"] = bool(for_scrape)
+                existing["for_publish"] = bool(for_publish)
                 if note:
                     existing["note"] = note
             else:
@@ -226,6 +262,8 @@ class SavedGroupService:
                     "category": cat,
                     "url": f"https://www.facebook.com/groups/{group_id}",
                     "note": note,
+                    "for_scrape": bool(for_scrape),
+                    "for_publish": bool(for_publish),
                     "created_at": int(time.time()),
                 }
                 items.insert(0, new_entry)

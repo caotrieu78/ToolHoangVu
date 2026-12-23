@@ -44,7 +44,12 @@ const parseFbUrl = (rawUrl: string): FbParsedInfo => {
   let badgeClass = 'text-blue-400 bg-blue-500/10 border-blue-500/20';
   let idSlug = '';
 
-  if (url.includes('/reel/') || url.includes('/share/r/')) {
+  if (url.includes('threads.com') || url.includes('threads.net')) {
+    typeLabel = 'Threads';
+    badgeClass = 'text-fuchsia-300 bg-fuchsia-500/15 border-fuchsia-500/30';
+    const m = url.match(/(?:post|share|t)\/([a-zA-Z0-9_\-]+)/);
+    idSlug = m ? m[1] : '';
+  } else if (url.includes('/reel/') || url.includes('/share/r/')) {
     typeLabel = 'Reel';
     badgeClass = 'text-pink-400 bg-pink-500/10 border-pink-500/20';
     const m = url.match(/(?:reel|r)\/([a-zA-Z0-9_\-]+)/);
@@ -129,8 +134,12 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
   const [isExpandedHeight, setIsExpandedHeight] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
-  // Preview Modal state
-  const [previewItem, setPreviewItem] = useState<any | null>(null);
+  // Preview Modal state (store ID so it stays 100% live-synced with activeJob & deselectedIds)
+  const [previewItemId, setPreviewItemId] = useState<string | null>(null);
+  const previewItem = previewItemId
+    ? (activeJob?.items || []).find((it: any) => it.id === previewItemId) || null
+    : null;
+  const setPreviewItem = (item: any | null) => setPreviewItemId(item ? item.id : null);
   const [previewMediaIndex, setPreviewMediaIndex] = useState<number>(0);
   const [copiedCaption, setCopiedCaption] = useState(false);
 
@@ -140,16 +149,77 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
     }
   }, [initialUrls]);
 
-  // Handle ESC key to close preview modal
+  // Reviewable (succeeded) items for Rapid Review Popup (OK / NO)
+  const reviewableItems = (activeJob?.items || []).filter((it: any) => it.status === 'success');
+  const currentReviewIdx = previewItem
+    ? reviewableItems.findIndex((it: any) => it.id === previewItem.id)
+    : -1;
+
+  const setItemSelection = (itemId: string, keep: boolean) => {
+    setDeselectedIds((prev) => {
+      const next = new Set(prev);
+      if (keep) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  };
+
+  const goToReviewIndex = (nextIdx: number) => {
+    if (nextIdx >= 0 && nextIdx < reviewableItems.length) {
+      setPreviewItem(reviewableItems[nextIdx]);
+      setPreviewMediaIndex(0);
+      setCopiedCaption(false);
+    }
+  };
+
+  const handleReviewDecision = (keep: boolean) => {
+    if (!previewItem) return;
+    setItemSelection(previewItem.id, keep);
+    if (currentReviewIdx >= 0 && currentReviewIdx < reviewableItems.length - 1) {
+      goToReviewIndex(currentReviewIdx + 1);
+    } else {
+      const nextSelectedCount = reviewableItems.filter((it: any) => {
+        if (it.saved_to_vault) return false;
+        if (it.id === previewItem.id) return keep;
+        return !deselectedIds.has(it.id);
+      }).length;
+      showToast(
+        `Đã duyệt xong tất cả ${reviewableItems.length} bài! Đang chọn ${nextSelectedCount} bài để lưu vào kho.`,
+        'success'
+      );
+    }
+  };
+
+  // Handle keyboard shortcuts inside Rapid Review Popup (ESC, O/Enter=OK, N/X=NO, ArrowLeft/Right)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!previewItem) return;
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
       if (e.key === 'Escape') {
         setPreviewItem(null);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (currentReviewIdx >= 0 && currentReviewIdx < reviewableItems.length - 1) {
+          goToReviewIndex(currentReviewIdx + 1);
+        }
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (currentReviewIdx > 0) {
+          goToReviewIndex(currentReviewIdx - 1);
+        }
+      } else if (e.key === 'Enter' || e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        handleReviewDecision(true);
+      } else if (e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'x' || e.key === 'Backspace') {
+        e.preventDefault();
+        handleReviewDecision(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [previewItem, currentReviewIdx, reviewableItems, deselectedIds]);
 
   useEffect(() => {
     checkActiveBatch();
@@ -243,7 +313,7 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
       .filter((l) => l.length > 0);
 
     if (urls.length === 0) {
-      showToast('Vui lòng dán ít nhất 1 link Facebook!', 'error');
+      showToast('Vui lòng dán ít nhất 1 link Facebook hoặc Threads!', 'error');
       return;
     }
 
@@ -420,7 +490,7 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
             Cào Bài Viết & Video Hàng Loạt
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Dán nhiều link (mỗi dòng 1 link): Reels, Video Watch, Album ảnh hoặc bài viết cá nhân/fanpage.
+            Dán nhiều link (mỗi dòng 1 link): Facebook (Reels, Watch, Video, Album, Bài viết) và Threads (link share hoặc bài viết).
           </p>
         </div>
 
@@ -429,7 +499,7 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
             rows={5}
             value={urlsText}
             onChange={(e) => setUrlsText(e.target.value)}
-            placeholder={"https://www.facebook.com/reel/123456789/\nhttps://www.facebook.com/watch/?v=987654321\nhttps://www.facebook.com/share/p/AbcDef123/"}
+            placeholder={"https://www.facebook.com/reel/123456789/\nhttps://www.facebook.com/share/p/AbcDef123/\nhttps://www.threads.com/share/Eaj4QiKbV"}
             className="w-full bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 text-xs text-slate-200 font-mono focus:ring-2 focus:ring-indigo-500 focus:outline-none transition resize-y"
           />
 
@@ -494,6 +564,19 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {/* Big Rapid Review Popup Button (OK / NO) */}
+              {reviewableItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openPreview(reviewableItems[0])}
+                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-md shadow-emerald-600/25 flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+                  title="Mở popup lớn để xem ảnh/video và bấm OK (chọn) / NO (bỏ chọn) cực nhanh"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Duyệt nhanh ({reviewableItems.length})</span>
+                </button>
+              )}
+
               {/* Toggle height / view controls */}
               <button
                 type="button"
@@ -855,37 +938,88 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
         </div>
       )}
 
-      {/* FULL POST PREVIEW MODAL */}
+      {/* FULL-SIZE RAPID REVIEW POPUP MODAL (OK / NO Quick Selection) */}
       {previewItem && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-200"
           onClick={() => setPreviewItem(null)}
         >
           <div
-            className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl shadow-indigo-950/60 overflow-hidden"
+            className="bg-slate-900 border border-slate-700/90 rounded-2xl w-full max-w-5xl h-[90vh] flex flex-col shadow-2xl shadow-indigo-950/60 overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
+            {/* Top Progress Strip */}
+            {reviewableItems.length > 0 && currentReviewIdx >= 0 && (
+              <div className="w-full h-1.5 bg-slate-950 shrink-0">
+                <div
+                  className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 transition-all duration-300"
+                  style={{ width: `${((currentReviewIdx + 1) / reviewableItems.length) * 100}%` }}
+                />
+              </div>
+            )}
+
             {/* Modal Header */}
-            <div className="p-4 border-b border-slate-800 flex items-center justify-between gap-3 bg-slate-950/60">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/70 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-2.5 h-2.5 rounded-full bg-indigo-400 animate-pulse" />
+                {reviewableItems.length > 1 && (
+                  <div className="flex items-center gap-1 bg-slate-900 border border-slate-700/80 rounded-xl p-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={currentReviewIdx <= 0}
+                      onClick={() => goToReviewIndex(currentReviewIdx - 1)}
+                      className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      title="Bài trước (←)"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <span className="px-2 text-xs font-mono font-bold text-white">
+                      {currentReviewIdx + 1} / {reviewableItems.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={currentReviewIdx >= reviewableItems.length - 1}
+                      onClick={() => goToReviewIndex(currentReviewIdx + 1)}
+                      className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      title="Bài tiếp theo (→)"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <h3 className="font-bold text-sm text-white truncate">
                       {previewItem.result?.author || 'Chi Tiết Bài Viết'}
                     </h3>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 shrink-0">
                       {parseFbUrl(previewItem.url).typeLabel}
                     </span>
-                    {previewItem.saved_to_vault && (
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                        <Check className="w-3 h-3" /> Đã lưu vào kho
+                    {previewItem.saved_to_vault ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">
+                        ✓ Đã lưu kho
+                      </span>
+                    ) : !deselectedIds.has(previewItem.id) ? (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 shrink-0">
+                        ✓ Đang chọn
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-300 border border-rose-500/40 shrink-0">
+                        ✕ Đã bỏ chọn
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-400 truncate mt-0.5 font-mono">
-                    {previewItem.url}
-                  </p>
+                  <div className="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5">
+                    <span>
+                      Đang chọn lưu: <b className="text-emerald-300 font-mono">{selectedItems.length}</b> bài
+                    </span>
+                    <span className="text-slate-600">•</span>
+                    <span className="hidden sm:inline text-slate-500">
+                      Phím tắt: <kbd className="px-1 rounded bg-slate-800 text-emerald-300">Enter / O</kbd> = OK,{' '}
+                      <kbd className="px-1 rounded bg-slate-800 text-rose-300">N / X</kbd> = Bỏ chọn,{' '}
+                      <kbd className="px-1 rounded bg-slate-800 text-slate-300">← →</kbd> = Chuyển bài
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -896,10 +1030,10 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
                     target="_blank"
                     rel="noreferrer"
                     className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 transition"
-                    title="Mở bài viết gốc trên Facebook"
+                    title={previewItem.url.includes('threads.') ? 'Mở bài viết gốc trên Threads' : 'Mở bài viết gốc trên Facebook'}
                   >
                     <ExternalLink className="w-3.5 h-3.5 text-indigo-400" />
-                    <span className="hidden sm:inline">Mở Facebook</span>
+                    <span className="hidden sm:inline">{previewItem.url.includes('threads.') ? 'Mở Threads' : 'Mở Facebook'}</span>
                   </a>
                 )}
                 <button
@@ -913,9 +1047,9 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
               </div>
             </div>
 
-            {/* Modal Body */}
-            <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
-              {/* Media viewer */}
+            {/* Modal Body: Fixed-height Wide 2-Column Layout so footer NEVER jumps */}
+            <div className="p-4 sm:p-5 overflow-hidden grid grid-cols-1 lg:grid-cols-[1.45fr_1fr] gap-5 flex-1 min-h-0">
+              {/* Left: Media viewer */}
               {(() => {
                 const res = previewItem.result || {};
                 const mediaFiles = res.media_files || [];
@@ -924,33 +1058,33 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
 
                 if (mediaFiles.length === 0 && !res.thumbnail) {
                   return (
-                    <div className="bg-slate-950/80 rounded-xl p-8 text-center border border-slate-800 text-xs text-slate-500">
+                    <div className="bg-slate-950/80 rounded-xl p-8 text-center border border-slate-800 text-xs text-slate-500 flex items-center justify-center h-full">
                       Bài viết dạng văn bản thuần, không kèm tệp ảnh hoặc video.
                     </div>
                   );
                 }
 
                 return (
-                  <div className="space-y-3">
-                    <div className="relative bg-black/90 rounded-2xl overflow-hidden flex items-center justify-center min-h-[260px] max-h-[440px] border border-slate-800 shadow-inner group">
+                  <div className="flex flex-col gap-3 h-full min-h-0">
+                    <div className="relative bg-black/95 rounded-2xl overflow-hidden flex items-center justify-center flex-1 min-h-0 border border-slate-800 shadow-inner group">
                       {isVideo || curMedia?.type === 'video' ? (
                         <video
                           key={curMedia?.url || res.thumbnail}
                           src={curMedia?.url || res.thumbnail}
                           controls
                           autoPlay
-                          className="max-h-[420px] w-auto mx-auto rounded-lg shadow-lg"
+                          playsInline
+                          className="max-h-full max-w-full w-auto mx-auto rounded-lg shadow-lg"
                         />
                       ) : curMedia?.url || res.thumbnail ? (
                         <img
                           key={curMedia?.url || res.thumbnail}
                           src={curMedia?.url || res.thumbnail}
                           alt=""
-                          className="max-h-[420px] w-auto object-contain mx-auto rounded-lg shadow-lg"
+                          className="max-h-full max-w-full w-auto object-contain mx-auto rounded-lg shadow-lg"
                         />
                       ) : null}
 
-                      {/* Navigation arrows if multiple images */}
                       {mediaFiles.length > 1 && (
                         <>
                           <button
@@ -980,7 +1114,6 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
                         </>
                       )}
 
-                      {/* Counter & Type Badge */}
                       {mediaFiles.length > 1 && (
                         <div className="absolute top-3 right-3 bg-black/80 backdrop-blur-md px-2.5 py-1 rounded-full text-[11px] font-mono font-bold text-white border border-white/10 shadow flex items-center gap-1.5">
                           {curMedia?.type === 'video' ? (
@@ -994,7 +1127,6 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
                         </div>
                       )}
 
-                      {/* Open Raw Full Resolution */}
                       {(curMedia?.url || res.thumbnail) && (
                         <a
                           href={curMedia?.url || res.thumbnail}
@@ -1008,9 +1140,8 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
                       )}
                     </div>
 
-                    {/* Thumbnail Strip if multiple images */}
                     {mediaFiles.length > 1 && (
-                      <div className="flex items-center gap-2 overflow-x-auto py-1 px-1 scrollbar-thin">
+                      <div className="flex items-center gap-2 overflow-x-auto py-1 px-1 scrollbar-thin shrink-0">
                         {mediaFiles.map((m: any, idx: number) => {
                           const isSel = idx === previewMediaIndex;
                           const isVid = m.type === 'video';
@@ -1019,7 +1150,7 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
                               key={idx}
                               type="button"
                               onClick={() => setPreviewMediaIndex(idx)}
-                              className={`relative w-16 h-16 rounded-xl overflow-hidden shrink-0 border-2 transition-all cursor-pointer ${
+                              className={`relative w-14 h-14 rounded-xl overflow-hidden shrink-0 border-2 transition-all cursor-pointer ${
                                 isSel
                                   ? 'border-indigo-400 ring-2 ring-indigo-500/60 scale-105 shadow-md shadow-indigo-500/20'
                                   : 'border-slate-800 opacity-60 hover:opacity-100 hover:border-slate-600'
@@ -1044,57 +1175,89 @@ export const BatchTab: React.FC<BatchTabProps> = ({ categories, onOpenVault, sho
                 );
               })()}
 
-              {/* Caption Section */}
-              <div className="bg-slate-950/70 rounded-xl p-4 border border-slate-800 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-slate-300">Nội dung bài viết (Caption):</span>
+              {/* Right: Caption Section */}
+              <div className="bg-slate-950/70 rounded-xl p-4 border border-slate-800 flex flex-col gap-3 h-full min-h-0 overflow-hidden">
+                <div className="flex items-center justify-between shrink-0">
+                  <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">Nội dung bài viết</span>
                   <button
                     type="button"
                     onClick={() => handleCopyCaption(previewItem.result?.caption || '')}
                     className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 text-xs font-medium flex items-center gap-1.5 transition cursor-pointer"
                   >
                     {copiedCaption ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedCaption ? 'Đã chép!' : 'Sao chép caption'}</span>
+                    <span>{copiedCaption ? 'Đã chép!' : 'Copy'}</span>
                   </button>
                 </div>
-                <div className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto pr-1">
+                <div className="text-sm text-slate-200 whitespace-pre-wrap leading-relaxed flex-1 overflow-y-auto pr-1">
                   {previewItem.result?.caption || (
-                    <span className="text-slate-500 italic">Bài viết này không có nội dung chữ (caption).</span>
+                    <span className="text-slate-500 italic text-xs">Bài viết này không có nội dung chữ (caption).</span>
                   )}
                 </div>
               </div>
             </div>
 
-            {/* Modal Footer Actions */}
-            <div className="p-4 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => toggleSelectItem(previewItem.id)}
-                className="flex items-center gap-2 text-xs font-semibold text-slate-200 hover:text-white transition cursor-pointer"
-              >
-                <div
-                  className={`w-5 h-5 rounded-md flex items-center justify-center border transition-all ${
-                    !deselectedIds.has(previewItem.id)
-                      ? 'bg-indigo-600 border-indigo-400 text-white'
-                      : 'bg-slate-900 border-slate-700 text-transparent'
-                  }`}
+            {/* Modal Footer: FIXED BIG OK / NO Decision Buttons + Save to Vault */}
+            <div className="px-5 py-4 border-t border-slate-800 bg-slate-950/95 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleReviewDecision(false)}
+                  className="px-5 py-2.5 rounded-xl bg-rose-600/20 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/50 text-sm font-bold flex items-center gap-2 transition active:scale-95 cursor-pointer shadow-md shadow-rose-600/10"
+                  title="Bỏ chọn bài này (đồng bộ bỏ tick ngoài danh sách) và nhảy sang bài tiếp theo (Phím N hoặc X)"
                 >
-                  <Check className={`w-3.5 h-3.5 stroke-[3] ${!deselectedIds.has(previewItem.id) ? 'opacity-100' : 'opacity-0'}`} />
-                </div>
-                <span>
-                  {!deselectedIds.has(previewItem.id)
-                    ? 'Đang được chọn để lưu'
-                    : 'Đã bỏ chọn (Bấm để chọn lại)'}
-                </span>
-              </button>
+                  <X className="w-4 h-4 stroke-[3]" />
+                  <span>NO — Bỏ chọn</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => setPreviewItem(null)}
-                className="px-5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition cursor-pointer"
-              >
-                Đóng
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleReviewDecision(true)}
+                  className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-sm font-bold flex items-center gap-2 transition active:scale-95 cursor-pointer shadow-lg shadow-emerald-600/30"
+                  title="Tick chọn bài này (đồng bộ ngoài danh sách) và nhảy sang bài tiếp theo (Phím Enter hoặc O)"
+                >
+                  <Check className="w-4 h-4 stroke-[3]" />
+                  <span>OK — Chọn bài</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedItems.length > 0 && (
+                  <>
+                    <select
+                      value={saveTargetCat || selectedCat}
+                      onChange={(e) => setSaveTargetCat(e.target.value)}
+                      className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                      title="Chọn nhóm lưu vào kho"
+                    >
+                      <option value="">(Mặc định)</option>
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await handleSaveSelected();
+                        setPreviewItem(null);
+                      }}
+                      disabled={isSaving}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                    >
+                      {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderDown className="w-3.5 h-3.5" />}
+                      <span>Lưu kho ({selectedItems.length})</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewItem(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
             </div>
           </div>
         </div>

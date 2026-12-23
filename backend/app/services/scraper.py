@@ -1,5 +1,7 @@
 import os
 import re
+import json
+import html as html_lib
 import uuid
 import time
 import shutil
@@ -12,6 +14,7 @@ from playwright.async_api import async_playwright
 
 from app.core.config import VIDEOS_DIR, IMAGES_DIR, USER_AGENT_DESKTOP
 from app.core.logger import logger
+from app.services.media_cleaner import clean_image, clean_video, get_full_ffmpeg_path
 
 
 class URLValidator:
@@ -30,12 +33,29 @@ class URLValidator:
         r'https?://(?:www\.|web\.|m\.)?facebook\.com/.*',
     ]
 
+    THREADS_PATTERNS = [
+        r'https?://(?:www\.)?threads\.(?:net|com)/share/[a-zA-Z0-9_-]+/?',
+        r'https?://(?:www\.)?threads\.(?:net|com)/@[^/]+/post/[a-zA-Z0-9_-]+/?',
+        r'https?://(?:www\.)?threads\.(?:net|com)/t/[a-zA-Z0-9_-]+/?',
+        r'https?://(?:www\.)?threads\.(?:net|com)/.*',
+    ]
+
+    @classmethod
+    def is_threads_url(cls, url: str) -> bool:
+        if not url:
+            return False
+        cleaned = url.strip()
+        return any(re.match(pattern, cleaned, re.IGNORECASE) for pattern in cls.THREADS_PATTERNS)
+
     @classmethod
     def is_valid_url(cls, url: str) -> bool:
         if not url:
             return False
         cleaned = url.strip()
-        return any(re.match(pattern, cleaned, re.IGNORECASE) for pattern in cls.FACEBOOK_PATTERNS)
+        return (
+            any(re.match(pattern, cleaned, re.IGNORECASE) for pattern in cls.FACEBOOK_PATTERNS)
+            or any(re.match(pattern, cleaned, re.IGNORECASE) for pattern in cls.THREADS_PATTERNS)
+        )
 
     @classmethod
     def normalize_url(cls, url: str) -> str:
@@ -54,6 +74,13 @@ class URLValidator:
             cleaned = cleaned.replace('http://facebook.com', 'https://www.facebook.com')
             cleaned = cleaned.replace('web.facebook.com', 'www.facebook.com')
             cleaned = cleaned.replace('m.facebook.com', 'www.facebook.com')
+        elif 'threads.com' in cleaned or 'threads.net' in cleaned:
+            cleaned = re.sub(r'[&?](xmt|slof|igshid|fbclid)=[^&]*', '', cleaned)
+            cleaned = re.sub(r'[&?]$', '', cleaned)
+            cleaned = cleaned.replace('https://threads.com', 'https://www.threads.com')
+            cleaned = cleaned.replace('http://threads.com', 'https://www.threads.com')
+            cleaned = cleaned.replace('https://threads.net', 'https://www.threads.net')
+            cleaned = cleaned.replace('http://threads.net', 'https://www.threads.net')
 
         return cleaned
 
@@ -129,11 +156,12 @@ class FacebookScraper:
 
     async def scrape(self, raw_url: str, log_callback=None, progress_callback=None) -> Dict[str, Any]:
         """
-        Main entry point for scraping Facebook video, reel, post, photo, or album.
-        Dual engine:
-        - Strategy 1 (yt-dlp): For explicit video/reel URLs (DASH merging + FFmpeg).
-        - Strategy 2 (Playwright): Headless browser for posts, albums, photos, and groups (captures caption, author, media).
+        Main entry point for scraping Facebook & Threads video, reel, post, photo, or album.
         """
+        norm_raw = URLValidator.normalize_url(raw_url)
+        if URLValidator.is_threads_url(norm_raw):
+            return await self._scrape_threads(raw_url, log_callback=log_callback, progress_callback=progress_callback)
+
         await self._emit_progress(progress_callback, 10, "Bắt đầu phân tích link Facebook...")
         url = self.resolve_url(raw_url)
         await self._emit_log(log_callback, f"Bắt đầu phân tích link: {url}")
@@ -141,6 +169,7 @@ class FacebookScraper:
 
         result: Dict[str, Any] = {
             "id": f"fb_{uuid.uuid4().hex[:10]}",
+            "source": "facebook",
             "original_url": raw_url,
             "canonical_url": url,
             "title": "",
@@ -202,10 +231,59 @@ class FacebookScraper:
             await self._emit_log(log_callback, "Đã lấy được nội dung nhưng bài viết không chứa video/ảnh công khai.")
             await self._emit_progress(progress_callback, 100, "Hoàn tất nhưng không có media công khai.")
         else:
-            await self._emit_log(log_callback, f"Hoàn tất! Tổng cộng {len(result['media_files'])} file media đã được lưu.")
-            await self._emit_progress(progress_callback, 100, f"Tải xuống hoàn tất ({len(result['media_files'])} tệp)!")
+            await self._clean_scraped_media(result, log_callback, progress_callback)
+            await self._emit_log(log_callback, f"Hoàn tất! Tổng cộng {len(result['media_files'])} file media đã được làm sạch & lưu.")
+            await self._emit_progress(progress_callback, 100, f"Tải xuống & làm sạch hoàn tất ({len(result['media_files'])} tệp)!")
 
         return result
+
+    async def _clean_scraped_media(self, result: Dict[str, Any], log_callback=None, progress_callback=None):
+        """Tự động xóa toàn bộ metadata/EXIF/FBMD, đổi MD5 và lách nhẹ pHash/fingerprint cho mọi ảnh & video vừa cào."""
+        media_files = result.get("media_files") or []
+        if not media_files:
+            return
+
+        total = len(media_files)
+        await self._emit_log(log_callback, f"Đang xóa metadata, đổi MD5 & lách nhẹ fingerprint cho {total} file media...")
+        cleaned_paths = set()
+        cleaned_count = 0
+
+        for idx, mf in enumerate(media_files, start=1):
+            fname = mf.get("filename") or ""
+            m_type = mf.get("type") or ""
+            if not fname:
+                continue
+            abs_path = os.path.join(VIDEOS_DIR if m_type == "video" else IMAGES_DIR, fname)
+            if not os.path.exists(abs_path):
+                continue
+
+            await self._emit_progress(
+                progress_callback,
+                min(99, 92 + int((idx / max(1, total)) * 7)),
+                f"Đang xóa metadata & đổi MD5 ({idx}/{total})...",
+            )
+            if m_type == "video":
+                ok = await asyncio.to_thread(clean_video, abs_path)
+            else:
+                ok = await asyncio.to_thread(clean_image, abs_path)
+
+            if ok:
+                cleaned_count += 1
+                cleaned_paths.add(os.path.abspath(abs_path))
+                try:
+                    mf["size"] = os.path.getsize(abs_path)
+                except Exception:
+                    pass
+
+        # Làm sạch thêm file thumbnail riêng (nếu là video có _thumb.jpg)
+        thumb = result.get("thumbnail") or ""
+        if thumb.startswith("/storage/images/"):
+            t_path = os.path.join(IMAGES_DIR, os.path.basename(thumb))
+            if os.path.exists(t_path) and os.path.abspath(t_path) not in cleaned_paths:
+                await asyncio.to_thread(clean_image, t_path)
+
+        result["media_cleaned"] = True
+        await self._emit_log(log_callback, f"Đã làm sạch & đổi MD5 thành công {cleaned_count}/{total} file media!")
 
     async def _scrape_with_ytdlp(self, url: str, item_id: str, log_callback=None) -> Optional[Dict[str, Any]]:
         """yt-dlp engine with DASH merging and FFmpeg converter per sh13y specification"""
@@ -660,6 +738,262 @@ class FacebookScraper:
             "thumbnail": local_thumb or (media_files[0]["url"] if media_files else ""),
             "media_files": media_files
         }
+
+    # ════════════════════════════════════════════════════════════════════
+    # THREADS SCRAPER (threads.com & threads.net — /share/, /@user/post/)
+    # ════════════════════════════════════════════════════════════════════
+
+    async def _scrape_threads(self, raw_url: str, log_callback=None, progress_callback=None) -> Dict[str, Any]:
+        """Scrape bài viết Threads (ảnh, album, video, carousel hỗn hợp, caption, tác giả)."""
+        item_id = f"th_{uuid.uuid4().hex[:10]}"
+        norm_url = URLValidator.normalize_url(raw_url)
+        await self._emit_progress(progress_callback, 10, "Bắt đầu phân tích link Threads...")
+        await self._emit_log(log_callback, f"Đang tải trang Threads: {norm_url}")
+
+        nav_headers = {
+            "User-Agent": USER_AGENT_DESKTOP,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Upgrade-Insecure-Requests": "1",
+        }
+        media_headers = {
+            "User-Agent": USER_AGENT_DESKTOP,
+            "Referer": "https://www.threads.com/",
+        }
+
+        def _fetch_html(target_u: str):
+            r = requests.get(target_u, headers=nav_headers, allow_redirects=True, timeout=20)
+            r.raise_for_status()
+            return r.url, r.text
+
+        final_url, page_html = await asyncio.to_thread(_fetch_html, norm_url)
+        canonical_url = URLValidator.normalize_url(final_url)
+        await self._emit_progress(progress_callback, 25, f"Đã giải mã link Threads: {canonical_url[:55]}...")
+        await self._emit_log(log_callback, f"URL đích Threads: {canonical_url}")
+
+        m_code = re.search(r"/(?:post|t)/([A-Za-z0-9_-]+)", canonical_url)
+        target_code = m_code.group(1) if m_code else None
+
+        def _find_by_code(obj: Any, code_val: str, out: List[Dict[str, Any]]):
+            if isinstance(obj, dict):
+                if obj.get("code") == code_val and any(
+                    k in obj for k in ("caption", "image_versions2", "video_versions", "carousel_media", "user")
+                ):
+                    out.append(obj)
+                for v in obj.values():
+                    _find_by_code(v, code_val, out)
+            elif isinstance(obj, list):
+                for entry in obj:
+                    _find_by_code(entry, code_val, out)
+
+        post_obj: Optional[Dict[str, Any]] = None
+        if target_code:
+            scripts = re.findall(r'<script[^>]*type="application/json"[^>]*>(.*?)</script>', page_html, re.DOTALL)
+            matches: List[Dict[str, Any]] = []
+            for sc in scripts:
+                if target_code in sc:
+                    try:
+                        _find_by_code(json.loads(sc), target_code, matches)
+                    except Exception:
+                        continue
+            if matches:
+                post_obj = max(matches, key=lambda d: len(d))
+
+        author = "Threads Creator"
+        caption = ""
+        # List of tuples: (media_kind: 'video'|'image', media_url: str, thumb_url: str)
+        media_targets: List[tuple] = []
+
+        def _pick_best_image(img_v2: Any) -> str:
+            cands = (img_v2 or {}).get("candidates") if isinstance(img_v2, dict) else None
+            if not cands or not isinstance(cands, list):
+                return ""
+            best = max(
+                [c for c in cands if isinstance(c, dict) and c.get("url")],
+                key=lambda c: (int(c.get("width") or 0) * int(c.get("height") or 0)),
+                default=None,
+            )
+            return best["url"] if best else ""
+
+        def _pick_best_video(vid_versions: Any) -> str:
+            if not vid_versions or not isinstance(vid_versions, list):
+                return ""
+            valid = [v for v in vid_versions if isinstance(v, dict) and v.get("url")]
+            if not valid:
+                return ""
+            best = max(
+                valid,
+                key=lambda v: (int(v.get("width") or 0) * int(v.get("height") or 0)),
+                default=valid[0],
+            )
+            return best["url"]
+
+        if post_obj:
+            user_obj = post_obj.get("user") or {}
+            full_name = (user_obj.get("full_name") or "").strip()
+            username = (user_obj.get("username") or "").strip()
+            if full_name and username and full_name.lower() != username.lower():
+                author = f"{full_name} (@{username})"
+            elif full_name or username:
+                author = full_name or f"@{username}"
+
+            cap_field = post_obj.get("caption")
+            if isinstance(cap_field, dict):
+                caption = (cap_field.get("text") or "").strip()
+            elif isinstance(cap_field, str):
+                caption = cap_field.strip()
+
+            carousel = post_obj.get("carousel_media") or []
+            if isinstance(carousel, list) and len(carousel) > 0:
+                for cm in carousel[:20]:
+                    if not isinstance(cm, dict):
+                        continue
+                    v_url = _pick_best_video(cm.get("video_versions"))
+                    i_url = _pick_best_image(cm.get("image_versions2"))
+                    if v_url:
+                        media_targets.append(("video", v_url, i_url))
+                    elif i_url:
+                        media_targets.append(("image", i_url, i_url))
+            else:
+                v_url = _pick_best_video(post_obj.get("video_versions"))
+                i_url = _pick_best_image(post_obj.get("image_versions2"))
+                if v_url:
+                    media_targets.append(("video", v_url, i_url))
+                elif i_url:
+                    media_targets.append(("image", i_url, i_url))
+        else:
+            # Fallback meta og:* nếu Threads không nhúng JSON cho bài này
+            await self._emit_log(log_callback, "Không tìm thấy JSON trực tiếp, dùng dự phòng từ thẻ meta Threads...")
+            m_title = re.search(r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"', page_html)
+            m_desc = re.search(r'<meta[^>]+property="og:description"[^>]+content="([^"]*)"', page_html)
+            m_img = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]*)"', page_html)
+            m_vid = re.search(r'<meta[^>]+property="og:video"[^>]+content="([^"]*)"', page_html)
+            if m_title:
+                raw_t = html_lib.unescape(m_title.group(1))
+                author = re.sub(r"\s+on Threads\s*$", "", raw_t, flags=re.IGNORECASE).strip() or author
+            if m_desc:
+                caption = html_lib.unescape(m_desc.group(1)).strip()
+            og_img = html_lib.unescape(m_img.group(1)) if m_img else ""
+            og_vid = html_lib.unescape(m_vid.group(1)) if m_vid else ""
+            if og_vid:
+                media_targets.append(("video", og_vid, og_img))
+            elif og_img:
+                media_targets.append(("image", og_img, og_img))
+
+        await self._emit_progress(progress_callback, 40, f"Tìm thấy {len(media_targets)} file media từ Threads...")
+        await self._emit_log(log_callback, f"Tác giả: {author} | Media: {len(media_targets)} file")
+
+        media_files: List[Dict[str, Any]] = []
+        local_thumb = ""
+
+        def _download_binary(m_url: str, dest_path: str, is_video: bool) -> int:
+            r = requests.get(m_url, headers=media_headers, stream=is_video, timeout=45 if is_video else 20)
+            r.raise_for_status()
+            if is_video:
+                with open(dest_path, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=1024 * 512):
+                        if chunk:
+                            f.write(chunk)
+            else:
+                with open(dest_path, "wb") as f:
+                    f.write(r.content)
+            return os.path.getsize(dest_path)
+
+        total_m = len(media_targets)
+        img_idx = 1
+        vid_idx = 1
+        for i, (m_kind, m_url, thumb_url) in enumerate(media_targets, start=1):
+            try:
+                if m_kind == "video":
+                    v_fname = f"{item_id}_vid_{vid_idx}.mp4"
+                    v_path = os.path.join(VIDEOS_DIR, v_fname)
+                    fsize = await asyncio.to_thread(_download_binary, m_url, v_path, True)
+                    if fsize > 10000:
+                        media_files.append({
+                            "type": "video",
+                            "filename": v_fname,
+                            "path": f"/storage/videos/{v_fname}",
+                            "url": f"/api/media/videos/{v_fname}",
+                            "size": fsize,
+                        })
+                        vid_idx += 1
+                        # Lưu thumbnail cho video nếu chưa có
+                        if not local_thumb and thumb_url:
+                            try:
+                                t_fname = f"{item_id}_thumb.jpg"
+                                t_path = os.path.join(IMAGES_DIR, t_fname)
+                                t_size = await asyncio.to_thread(_download_binary, thumb_url, t_path, False)
+                                if t_size > 2000:
+                                    local_thumb = f"/storage/images/{t_fname}"
+                                elif os.path.exists(t_path):
+                                    os.remove(t_path)
+                            except Exception:
+                                pass
+                    else:
+                        if os.path.exists(v_path):
+                            os.remove(v_path)
+                else:
+                    ext = "png" if ".png" in m_url.lower() else "webp" if ".webp" in m_url.lower() else "jpg"
+                    i_fname = f"{item_id}_img_{img_idx}.{ext}"
+                    i_path = os.path.join(IMAGES_DIR, i_fname)
+                    fsize = await asyncio.to_thread(_download_binary, m_url, i_path, False)
+                    if fsize > 2000:
+                        media_files.append({
+                            "type": "image",
+                            "filename": i_fname,
+                            "path": f"/storage/images/{i_fname}",
+                            "url": f"/api/media/images/{i_fname}",
+                            "size": fsize,
+                        })
+                        if not local_thumb:
+                            local_thumb = f"/storage/images/{i_fname}"
+                        img_idx += 1
+                    else:
+                        if os.path.exists(i_path):
+                            os.remove(i_path)
+
+                pct = min(95, int(40 + (i / max(1, total_m)) * 55))
+                await self._emit_progress(progress_callback, pct, f"Đang tải media Threads ({i}/{total_m})...")
+            except Exception as dl_err:
+                logger.warning(f"[ThreadsScraper] Lỗi tải media #{i} ({m_kind}): {dl_err}")
+                await self._emit_log(log_callback, f"Cảnh báo lỗi tải media #{i}: {str(dl_err)[:80]}")
+
+        if not media_files and not caption:
+            raise RuntimeError("Không trích xuất được nội dung hoặc media từ link Threads này (bài có thể bị xóa hoặc riêng tư).")
+
+        if len(media_files) == 1 and media_files[0]["type"] == "video":
+            post_type = "video"
+        elif len(media_files) > 1:
+            post_type = "album"
+        elif len(media_files) == 1:
+            post_type = "photo"
+        else:
+            post_type = "text"
+
+        title = (caption.splitlines()[0][:80] if caption else f"Threads của {author}")
+
+        result: Dict[str, Any] = {
+            "id": item_id,
+            "source": "threads",
+            "original_url": raw_url,
+            "canonical_url": canonical_url,
+            "title": title,
+            "caption": caption,
+            "author": author,
+            "type": post_type,
+            "thumbnail": local_thumb or (media_files[0]["url"] if media_files else ""),
+            "media_files": media_files,
+            "created_at": int(time.time()),
+            "status": "success",
+        }
+
+        await self._clean_scraped_media(result, log_callback, progress_callback)
+        await self._emit_progress(progress_callback, 100, "Hoàn tất cào & làm sạch bài Threads!")
+        await self._emit_log(log_callback, f"Hoàn tất! Đã tải & đổi MD5 thành công {len(media_files)} file media từ Threads.")
+        return result
 
 
 scraper_service = FacebookScraper()

@@ -166,11 +166,23 @@ class VaultService:
         items = self._load_json(VAULT_FILE)
 
         if category_id and category_id != "all":
-            if category_id in ("uncategorized", "none"):
-                cat_ids = {c["id"] for c in self._load_json(CATEGORIES_FILE)}
-                items = [i for i in items if not i.get("category_id") or i.get("category_id") in ("uncategorized", "none") or i.get("category_id") not in cat_ids]
-            else:
-                items = [i for i in items if i.get("category_id") == category_id]
+            cat_list = [c.strip() for c in str(category_id).split(",") if c.strip() and c.strip() != "all"]
+            if cat_list:
+                cat_set = set(cat_list)
+                include_uncat = "uncategorized" in cat_set or "none" in cat_set
+                valid_cat_ids = {c["id"] for c in self._load_json(CATEGORIES_FILE)} if include_uncat else set()
+                items = [
+                    i for i in items
+                    if (i.get("category_id") in cat_set)
+                    or (
+                        include_uncat
+                        and (
+                            not i.get("category_id")
+                            or i.get("category_id") in ("uncategorized", "none")
+                            or i.get("category_id") not in valid_cat_ids
+                        )
+                    )
+                ]
 
         if date_str and date_str != "all":
             target = date_str.strip().lower()

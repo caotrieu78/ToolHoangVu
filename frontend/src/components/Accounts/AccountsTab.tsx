@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Users, UserPlus, Plus, Upload, Copy, CheckCircle2, AlertCircle, X, Edit, Trash2, Zap, RefreshCw, Folder } from 'lucide-react';
+import { Users, UserPlus, Plus, Upload, Copy, CheckCircle2, AlertCircle, X, Edit, Trash2, Zap, RefreshCw, Folder, Flag } from 'lucide-react';
 import { api } from '../../services/api';
-import { Account } from '../../types';
+import { Account, Fanpage } from '../../types';
 import { GroupManager } from './GroupManager';
+import { FanpageManager } from './FanpageManager';
 
 interface AccountsTabProps {
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -10,8 +11,31 @@ interface AccountsTabProps {
 }
 
 export const AccountsTab: React.FC<AccountsTabProps> = ({ showToast, onNavigateTab }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'accounts' | 'groups'>('accounts');
+  const [activeSubTab, setActiveSubTab] = useState<'accounts' | 'fanpages' | 'groups'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const urlTab = params.get('tab');
+    if (urlTab === 'accounts' || urlTab === 'fanpages' || urlTab === 'groups') {
+      return urlTab;
+    }
+    const saved = localStorage.getItem('accounts_active_subtab');
+    if (saved === 'accounts' || saved === 'fanpages' || saved === 'groups') {
+      return saved;
+    }
+    return 'accounts';
+  });
+
+  useEffect(() => {
+    localStorage.setItem('accounts_active_subtab', activeSubTab);
+    const url = new URL(window.location.href);
+    if (url.pathname.replace(/^\/+|\/+$/g, '').toLowerCase() === 'accounts') {
+      if (url.searchParams.get('tab') !== activeSubTab) {
+        url.searchParams.set('tab', activeSubTab);
+        window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}`);
+      }
+    }
+  }, [activeSubTab]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [fanpages, setFanpages] = useState<Fanpage[]>([]);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [editingAcc, setEditingAcc] = useState<Account | null>(null);
@@ -33,10 +57,19 @@ export const AccountsTab: React.FC<AccountsTabProps> = ({ showToast, onNavigateT
   const [rawImportData, setRawImportData] = useState('');
   const [importProxy, setImportProxy] = useState('');
   const [checkingId, setCheckingId] = useState<string | null>(null);
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
 
   useEffect(() => {
     loadAccounts();
+    loadFanpages();
   }, []);
+
+  const loadFanpages = async () => {
+    try {
+      const list = await api.getFanpages();
+      setFanpages(list);
+    } catch (e) {}
+  };
 
   const loadAccounts = async () => {
     try {
@@ -157,6 +190,20 @@ export const AccountsTab: React.FC<AccountsTabProps> = ({ showToast, onNavigateT
     }
   };
 
+  const handleDuplicate = async (acc: Account) => {
+    if (duplicatingId) return;
+    try {
+      setDuplicatingId(acc.id);
+      const newAcc = await api.duplicateAccount(acc.id);
+      showToast(`Đã nhân bản "${newAcc.name}" (profile Chromium tách biệt) để chạy đa luồng!`, 'success');
+      loadAccounts();
+    } catch (e: any) {
+      showToast(e.message || 'Không thể nhân bản tài khoản', 'error');
+    } finally {
+      setDuplicatingId(null);
+    }
+  };
+
   const handleCheckLive = async (id: string) => {
     try {
       setCheckingId(id);
@@ -236,6 +283,25 @@ export const AccountsTab: React.FC<AccountsTabProps> = ({ showToast, onNavigateT
         </button>
 
         <button
+          onClick={() => setActiveSubTab('fanpages')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
+            activeSubTab === 'fanpages'
+              ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-md shadow-amber-600/30'
+              : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+          }`}
+        >
+          <Flag className="w-4 h-4" />
+          <span>Fanpage</span>
+          <span
+            className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
+              activeSubTab === 'fanpages' ? 'bg-white/20 text-white' : 'bg-slate-800 text-slate-400'
+            }`}
+          >
+            {fanpages.length}
+          </span>
+        </button>
+
+        <button
           onClick={() => setActiveSubTab('groups')}
           className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
             activeSubTab === 'groups'
@@ -250,6 +316,12 @@ export const AccountsTab: React.FC<AccountsTabProps> = ({ showToast, onNavigateT
 
       {activeSubTab === 'groups' ? (
         <GroupManager showToast={showToast} onNavigateTab={onNavigateTab} />
+      ) : activeSubTab === 'fanpages' ? (
+        <FanpageManager
+          accounts={accounts}
+          showToast={showToast}
+          onFanpagesChanged={loadFanpages}
+        />
       ) : (
         <>
           {/* Top Bar */}
@@ -332,7 +404,23 @@ export const AccountsTab: React.FC<AccountsTabProps> = ({ showToast, onNavigateT
                   <tr key={acc.id} className="hover:bg-slate-900/40 transition">
                     <td className="p-3.5">
                       <div className="font-bold text-white text-xs">{acc.name || 'Facebook User'}</div>
-                      <div className="font-mono text-[11px] text-slate-400 mt-0.5">UID: {acc.uid}</div>
+                      <div className="flex items-center gap-2 mt-0.5">
+                        <span className="font-mono text-[11px] text-slate-400">UID: {acc.uid}</span>
+                        {(() => {
+                          const fpCount = fanpages.filter((fp) => fp.account_uid === acc.uid).length;
+                          return fpCount > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => setActiveSubTab('fanpages')}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 text-[10px] font-semibold transition cursor-pointer"
+                              title="Xem danh sách Fanpage thuộc nick này"
+                            >
+                              <Flag className="w-2.5 h-2.5" />
+                              <span>{fpCount} Fanpage</span>
+                            </button>
+                          ) : null;
+                        })()}
+                      </div>
                     </td>
                     <td className="p-3.5 text-center">{statusBadge}</td>
                     <td className="p-3.5">
@@ -355,7 +443,7 @@ export const AccountsTab: React.FC<AccountsTabProps> = ({ showToast, onNavigateT
                           type="button"
                           onClick={() => handleCheckLive(acc.id)}
                           disabled={checkingId === acc.id || checkingAll}
-                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 active:bg-emerald-500/30 border border-emerald-500/30 hover:border-emerald-500/50 text-emerald-400 hover:text-emerald-300 text-xs font-medium flex items-center gap-1.5 transition active:scale-95 shadow-sm disabled:opacity-50"
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 active:bg-emerald-500/30 border border-emerald-500/30 hover:border-emerald-500/50 text-emerald-400 hover:text-emerald-300 text-xs font-medium flex items-center gap-1.5 transition active:scale-95 shadow-sm disabled:opacity-50 cursor-pointer"
                           title="Kiểm tra trạng thái Live/Die"
                         >
                           <RefreshCw className={`w-3.5 h-3.5 ${checkingId === acc.id ? 'animate-spin' : ''}`} />
@@ -363,8 +451,18 @@ export const AccountsTab: React.FC<AccountsTabProps> = ({ showToast, onNavigateT
                         </button>
                         <button
                           type="button"
+                          onClick={() => handleDuplicate(acc)}
+                          disabled={duplicatingId !== null}
+                          className="px-2.5 py-1.5 rounded-lg bg-violet-500/10 hover:bg-violet-500/20 active:bg-violet-500/30 border border-violet-500/30 hover:border-violet-500/50 text-violet-300 hover:text-violet-200 text-xs font-medium flex items-center gap-1.5 transition active:scale-95 shadow-sm disabled:opacity-50 cursor-pointer"
+                          title="Nhân bản nick thành luồng đăng mới (profile Chromium tách biệt)"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>{duplicatingId === acc.id ? 'Đang nhân bản...' : 'Nhân bản'}</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleOpenCreate(acc)}
-                          className="px-2.5 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 active:bg-indigo-500/30 border border-indigo-500/30 hover:border-indigo-500/50 text-indigo-400 hover:text-indigo-300 text-xs font-medium flex items-center gap-1.5 transition active:scale-95 shadow-sm"
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 active:bg-indigo-500/30 border border-indigo-500/30 hover:border-indigo-500/50 text-indigo-400 hover:text-indigo-300 text-xs font-medium flex items-center gap-1.5 transition active:scale-95 shadow-sm cursor-pointer"
                           title="Chỉnh sửa tài khoản"
                         >
                           <Edit className="w-3.5 h-3.5" />

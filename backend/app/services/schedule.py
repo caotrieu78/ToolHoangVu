@@ -39,20 +39,47 @@ class ScheduleService:
             if os.path.exists(tmp):
                 os.remove(tmp)
 
-    def list(self, account_id: Optional[str] = None, month: Optional[str] = None) -> List[Dict[str, Any]]:
+    def list(
+        self,
+        account_id: Optional[str] = None,
+        month: Optional[str] = None,
+        page_id: Optional[str] = None,
+        mode: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         items = self._load()
-        if account_id:
+        if page_id:
+            pid = str(page_id).strip()
+            items = [
+                s for s in items
+                if str(s.get("post_as_page_id") or "").strip() == pid
+                or str(s.get("target_page_id") or "").strip() == pid
+            ]
+        elif account_id:
             items = [s for s in items if s.get("account_id") == account_id]
+            if mode == "nick":
+                items = [
+                    s for s in items
+                    if not s.get("post_as_page_id") and s.get("target_type") != "fanpage"
+                ]
         if month:
             items = [s for s in items if str(s.get("date", "")).startswith(month)]
-        items.sort(key=lambda s: (s.get("date", ""), s.get("time", "")))
+        items.sort(key=lambda s: (s.get("date") or "", s.get("time") or ""))
         return items
 
     def counts_by_account(self) -> Dict[str, int]:
         counts: Dict[str, int] = {}
         for s in self._load():
-            if s.get("status") == "pending":
+            if s.get("status") == "pending" and not s.get("post_as_page_id") and s.get("target_type") != "fanpage":
                 counts[s["account_id"]] = counts.get(s["account_id"], 0) + 1
+        return counts
+
+    def counts_by_page(self) -> Dict[str, int]:
+        counts: Dict[str, int] = {}
+        for s in self._load():
+            if s.get("status") == "pending":
+                pid = str(s.get("post_as_page_id") or s.get("target_page_id") or "").strip()
+                if pid:
+                    counts[pid] = counts.get(pid, 0) + 1
         return counts
 
     def create_many(
@@ -64,6 +91,10 @@ class ScheduleService:
         target_type: str = "group",
         target_group_id: Optional[str] = None,
         target_group_name: Optional[str] = None,
+        target_page_id: Optional[str] = None,
+        target_page_name: Optional[str] = None,
+        post_as_page_id: Optional[str] = None,
+        post_as_page_name: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         with self._lock:
             data = self._load()
@@ -78,6 +109,10 @@ class ScheduleService:
                     "target_type": target_type or "group",
                     "target_group_id": target_group_id,
                     "target_group_name": target_group_name,
+                    "target_page_id": target_page_id,
+                    "target_page_name": target_page_name,
+                    "post_as_page_id": post_as_page_id,
+                    "post_as_page_name": post_as_page_name,
                     "status": "pending",
                     "created_at": int(time.time()),
                 }
@@ -94,6 +129,10 @@ class ScheduleService:
         default_target_type: str = "group",
         default_group_id: Optional[str] = None,
         default_group_name: Optional[str] = None,
+        default_page_id: Optional[str] = None,
+        default_page_name: Optional[str] = None,
+        default_post_as_page_id: Optional[str] = None,
+        default_post_as_page_name: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         with self._lock:
             data = self._load()
@@ -102,6 +141,10 @@ class ScheduleService:
                 tgt_type = it.get("target_type") or default_target_type or "group"
                 tgt_group_id = it.get("target_group_id") if it.get("target_group_id") is not None else default_group_id
                 tgt_group_name = it.get("target_group_name") if it.get("target_group_name") is not None else default_group_name
+                tgt_page_id = it.get("target_page_id") if it.get("target_page_id") is not None else default_page_id
+                tgt_page_name = it.get("target_page_name") if it.get("target_page_name") is not None else default_page_name
+                as_page_id = it.get("post_as_page_id") if it.get("post_as_page_id") is not None else default_post_as_page_id
+                as_page_name = it.get("post_as_page_name") if it.get("post_as_page_name") is not None else default_post_as_page_name
 
                 entry = {
                     "id": f"sch_{uuid.uuid4().hex[:10]}",
@@ -112,6 +155,10 @@ class ScheduleService:
                     "target_type": tgt_type,
                     "target_group_id": tgt_group_id,
                     "target_group_name": tgt_group_name,
+                    "target_page_id": tgt_page_id,
+                    "target_page_name": tgt_page_name,
+                    "post_as_page_id": as_page_id,
+                    "post_as_page_name": as_page_name,
                     "status": "pending",
                     "created_at": int(time.time()),
                 }
@@ -133,6 +180,10 @@ class ScheduleService:
                         "target_type",
                         "target_group_id",
                         "target_group_name",
+                        "target_page_id",
+                        "target_page_name",
+                        "post_as_page_id",
+                        "post_as_page_name",
                         "post_url",
                         "posted_at",
                         "error_message",

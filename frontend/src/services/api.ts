@@ -1,4 +1,4 @@
-import { Category, VaultItem, VaultDatesResponse, VaultStatsResponse, StorageCleanupStats, Account, ScheduleItem, SavedGroup, BatchJob, GroupJob, GroupPost, PublishLogItem } from '../types';
+import { Category, VaultItem, VaultDatesResponse, VaultStatsResponse, StorageCleanupStats, Account, ScheduleItem, SavedGroup, Fanpage, BatchJob, GroupJob, GroupPost, PublishLogItem } from '../types';
 
 async function req<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options);
@@ -93,27 +93,38 @@ export const api = {
     }),
 
   // Schedules (Publish)
-  getSchedules: (accountId?: string, month?: string) => {
+  getSchedules: (accountId?: string, month?: string, pageId?: string, mode?: 'nick' | 'fanpage') => {
     const q = new URLSearchParams();
     if (accountId) q.set('account_id', accountId);
     if (month) q.set('month', month);
+    if (pageId) q.set('page_id', pageId);
+    if (mode) q.set('mode', mode);
     return req<ScheduleItem[]>(`/api/schedules?${q.toString()}`);
   },
   getScheduleCounts: () => req<Record<string, number>>('/api/schedules/counts'),
+  getSchedulePageCounts: () => req<Record<string, number>>('/api/schedules/page-counts'),
   createSchedules: (data: {
     account_id: string;
     date: string;
     time?: string;
     vault_item_ids?: string[];
-    target_type?: 'profile' | 'group';
+    target_type?: 'profile' | 'group' | 'fanpage';
     target_group_id?: string;
     target_group_name?: string;
+    target_page_id?: string;
+    target_page_name?: string;
+    post_as_page_id?: string;
+    post_as_page_name?: string;
     items?: {
       vault_item_id: string;
       time: string;
-      target_type?: 'profile' | 'group';
+      target_type?: 'profile' | 'group' | 'fanpage';
       target_group_id?: string;
       target_group_name?: string;
+      target_page_id?: string;
+      target_page_name?: string;
+      post_as_page_id?: string;
+      post_as_page_name?: string;
     }[];
   }) =>
     req<ScheduleItem[]>('/api/schedules', {
@@ -127,9 +138,13 @@ export const api = {
       date?: string;
       time?: string;
       status?: string;
-      target_type?: 'profile' | 'group';
+      target_type?: 'profile' | 'group' | 'fanpage';
       target_group_id?: string;
       target_group_name?: string;
+      target_page_id?: string;
+      target_page_name?: string;
+      post_as_page_id?: string;
+      post_as_page_name?: string;
     }
   ) =>
     req<ScheduleItem>(`/api/schedules/${id}`, {
@@ -140,14 +155,22 @@ export const api = {
   deleteSchedule: (id: string) => req<{ success: boolean }>(`/api/schedules/${id}`, { method: 'DELETE' }),
 
   // Saved Groups & Categories
-  getSavedGroups: (params?: { category?: string; search?: string }) => {
+  getSavedGroups: (params?: { category?: string; search?: string; purpose?: 'scrape' | 'publish' }) => {
     const q = new URLSearchParams();
     if (params?.category && params.category !== 'all') q.set('category', params.category);
     if (params?.search) q.set('search', params.search);
+    if (params?.purpose) q.set('purpose', params.purpose);
     const qs = q.toString() ? `?${q.toString()}` : '';
     return req<SavedGroup[]>(`/api/saved-groups${qs}`);
   },
-  addSavedGroup: (data: { group_input: string; name?: string; category?: string; note?: string }) =>
+  addSavedGroup: (data: {
+    group_input: string;
+    name?: string;
+    category?: string;
+    note?: string;
+    for_scrape?: boolean;
+    for_publish?: boolean;
+  }) =>
     req<SavedGroup>('/api/saved-groups', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -155,7 +178,16 @@ export const api = {
     }),
   updateSavedGroup: (
     id: string,
-    data: { name?: string; group_input?: string; group_id?: string; url?: string; category?: string; note?: string }
+    data: {
+      name?: string;
+      group_input?: string;
+      group_id?: string;
+      url?: string;
+      category?: string;
+      note?: string;
+      for_scrape?: boolean;
+      for_publish?: boolean;
+    }
   ) =>
     req<SavedGroup>(`/api/saved-groups/${id}`, {
       method: 'PUT',
@@ -164,7 +196,12 @@ export const api = {
     }),
   deleteSavedGroup: (id: string) =>
     req<{ success: boolean }>(`/api/saved-groups/${id}`, { method: 'DELETE' }),
-  importBulkSavedGroups: (data: { raw_text: string; default_category?: string }) =>
+  importBulkSavedGroups: (data: {
+    raw_text: string;
+    default_category?: string;
+    for_scrape?: boolean;
+    for_publish?: boolean;
+  }) =>
     req<{ imported: number }>('/api/saved-groups/bulk', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -180,6 +217,36 @@ export const api = {
   deleteGroupCategory: (name: string) =>
     req<string[]>(`/api/saved-groups/categories/${encodeURIComponent(name)}`, {
       method: 'DELETE',
+    }),
+
+  // Fanpages (Pages inside Facebook accounts)
+  getFanpages: (params?: { account_id?: string; account_uid?: string; search?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.account_id) q.set('account_id', params.account_id);
+    if (params?.account_uid) q.set('account_uid', params.account_uid);
+    if (params?.search) q.set('search', params.search);
+    const qs = q.toString() ? `?${q.toString()}` : '';
+    return req<Fanpage[]>(`/api/fanpages${qs}`);
+  },
+  createFanpage: (data: { account_id: string; page_input: string; name?: string; note?: string }) =>
+    req<Fanpage>('/api/fanpages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
+  updateFanpage: (
+    id: string,
+    data: { account_id?: string; page_input?: string; name?: string; note?: string }
+  ) =>
+    req<Fanpage>(`/api/fanpages/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
+  deleteFanpage: (id: string) => req<{ success: boolean }>(`/api/fanpages/${id}`, { method: 'DELETE' }),
+  scanFanpages: (accountId: string) =>
+    req<{ found: number; fanpages: Fanpage[]; message: string }>(`/api/fanpages/scan/${accountId}`, {
+      method: 'POST',
     }),
 
   // Publish Automation

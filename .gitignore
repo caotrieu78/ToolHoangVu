@@ -61,6 +61,7 @@ backend/data/profiles/
 backend/data/batch_jobs.json
 backend/data/schedules.json
 backend/data/vault.json
+backend/data/fanpages.json
 
 # Scratch Test Scripts
 backend/test_*.py

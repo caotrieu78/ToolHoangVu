@@ -8,6 +8,7 @@ from app.api.endpoints.accounts import router as accounts_router
 from app.api.endpoints.schedules import router as schedules_router
 from app.api.endpoints.group import router as group_router
 from app.api.endpoints.saved_groups import router as saved_groups_router
+from app.api.endpoints.fanpages import router as fanpages_router
 from app.api.endpoints.publish import router as publish_router
 
 __all__ = [
@@ -21,5 +22,6 @@ __all__ = [
     "schedules_router",
     "group_router",
     "saved_groups_router",
+    "fanpages_router",
     "publish_router",
 ]
