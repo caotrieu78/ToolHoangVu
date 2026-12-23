@@ -54,14 +54,14 @@ desktop.ini
 *.temp
 backend/*.tmp
 
-# User & Session Sensitive Data (DO NOT COMMIT COOKIES / SESSIONS / DEBUG)
-backend/data/accounts.json
+# User & Session Sensitive Data (DO NOT COMMIT COOKIES / SESSIONS / PERSONAL DATA / DEBUG)
+# Giữ nguyên dữ liệu riêng của từng máy (Mac / Windows) không bị xung đột khi git pull
+backend/data/*.json
+backend/data/*.tmp
+backend/data/*.bak
 backend/data/debug_screenshots/
 backend/data/profiles/
-backend/data/batch_jobs.json
-backend/data/schedules.json
-backend/data/vault.json
-backend/data/fanpages.json
+!backend/data/.gitkeep
 
 # Scratch Test Scripts
 backend/test_*.py

@@ -1,0 +1,41 @@
+# ============================================================
+# ToolHoangVu - Cross-Platform Line Ending Rules (macOS + Windows)
+# Đảm bảo đẩy code từ Windows KHÔNG làm hỏng file chạy trên macOS
+# ============================================================
+
+* text=auto
+
+# macOS / Linux shell scripts MUST always use LF
+*.sh text eol=lf
+*.command text eol=lf
+
+# Source code & config files use LF everywhere
+*.py text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Windows batch / PowerShell scripts MUST use CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.mp4 binary
+*.mov binary
+*.woff binary
+*.woff2 binary
